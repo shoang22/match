@@ -37,6 +37,7 @@ class GSplatRenderer:
       in_image_format: bool = True,
       render_uv: bool = False,
       render_gauss: bool = False,
+      features: Optional[Tensor] = None,
   ):
     """Renders a GaussianMesh from a set of Gaussian parameters.
 
@@ -57,12 +58,19 @@ class GSplatRenderer:
         0...1, (B, V, 4)
       height: The height of the image.
       width: The width of the image.
+      features: Optional extra per-Gaussian channels, rendered in the same
+        pass as the colour, laid out like `rgb` with D channels: (B, V, D, H, W)
+        in image format, else (B, N, D). They are blended on a zero
+        background, whatever bg_color is, and divided by the rendered alpha,
+        so a pixel shows the blending-weighted mean of its Gaussians'
+        features (0 where no Gaussian contributes).
 
     Returns:
       A dictionary of rendered images.
         - image: The rendered image. (B, V, 3, H, W)
         - alpha: The alpha of the rendered image. (B, V, 1, H, W)
         - normal: [BUGGY] The normal of the rendered image. (B, V, 3, H, W)
+        - features: Only if features is given. (B, V, D, H, W)
     """
     out_height = height
     out_width = width
@@ -117,6 +125,14 @@ class GSplatRenderer:
     else:
       pass
 
+    n_features = 0
+    if features is not None:
+      if in_image_format:
+        features = einops.rearrange(features, "b v c h w -> b (v h w) c")
+      n_features = features.shape[-1]
+      rgb = torch.cat([rgb, features.to(rgb.dtype)], dim=-1)
+      bg_color = torch.cat([bg_color, bg_color.new_zeros(v, n_features)], dim=-1)
+
     # Prepare XYZ for rendering
     xyz = xyz + model_outputs.get("offset", torch.zeros_like(xyz))
     if in_image_format:
@@ -129,6 +145,8 @@ class GSplatRenderer:
     images = torch.zeros(B, V, 3, H, W, dtype=dtype, device=device)
     alphas = torch.zeros(B, V, 1, H, W, dtype=dtype, device=device)
     normals = torch.zeros(B, V, 3, H, W, dtype=dtype, device=device)
+    # premultiplied by alpha until resampled
+    weighted_features = torch.zeros(B, V, n_features, H, W, dtype=dtype, device=device)
 
     # perparing camera parameters
     Ks = torch.zeros(B, V, 3, 3, dtype=dtype, device=device)
@@ -153,7 +171,10 @@ class GSplatRenderer:
           height=height,
           backgrounds=bg_color,
       )[:3]
-      images[i] = einops.rearrange(raster_outputs[0], "v h w c -> v c h w")
+      colors = einops.rearrange(raster_outputs[0], "v h w c -> v c h w")
+      n_colors = colors.shape[1] - n_features
+      images[i] = colors[:, :n_colors]
+      weighted_features[i] = colors[:, n_colors:]
       alphas[i] = einops.rearrange(raster_outputs[1], "v h w c -> v c h w")
       if self.twoDgs:
         normals[i] = einops.rearrange(raster_outputs[2], "v h w c -> v c h w")
@@ -163,6 +184,8 @@ class GSplatRenderer:
         "alpha": alphas,
         "normal": normals,
     }
+    if features is not None:
+      return_dict["features"] = weighted_features
 
     for k in return_dict.keys():
       if k != "pc":
@@ -176,6 +199,11 @@ class GSplatRenderer:
         return_dict[k] = einops.rearrange(
             return_dict[k], "(b v) c h w -> b v c h w", v=V, b=B
         )
+    if features is not None:
+      alpha = return_dict["alpha"]
+      return_dict["features"] = torch.where(
+          alpha > 0, return_dict["features"] / alpha.clamp_min(1e-12), 0.0
+      )
     return return_dict
 
 
