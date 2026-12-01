@@ -18,6 +18,7 @@ Positions are independent, so callers can split them into chunks freely. All of 
 computed in float32 (also under autocast), 1M positions with 12 cameras take about 1 s and 3.2 GB peak on an
 RTX 4090, or 2 s on the CPU.
 """
+import math
 from typing import NamedTuple
 
 import torch
@@ -99,8 +100,8 @@ def _widest_ray_angle(points: Tensor, cameras: Cameras, mask: Tensor) -> Tensor:
 
 @torch.autocast('cuda', enabled=False)
 def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Cameras, flow: Tensor,
-                           visible: Tensor, *, inlier_threshold_px: float = 1.0, min_inliers: int = 3, full_confidence_inliers: int = 6,
-                           residual_scale_px: float = 0.5, full_confidence_angle_deg: float = 30.0,
+                           visible: Tensor, *, inlier_threshold_px: float = 1.0, min_inliers: int = 3,
+                           full_confidence_inliers: int = 6, residual_scale_px: float = 0.5, full_confidence_angle_deg: float = 30.0,
                            iterations: int = 3) -> SceneFlow:
     """Triangulates each position's 3D motion from frame t to t+1 out of each camera's 2D flow.
 
@@ -147,7 +148,7 @@ def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Camer
     angle = _widest_ray_angle(points + motion, next_cameras, inliers)
     confidence = (((count - 2) / (full_confidence_inliers - 2)).clamp(0, 1)
                   * torch.exp(-0.5 * (residual_px / residual_scale_px) ** 2)
-                  * (angle / torch.deg2rad(torch.tensor(full_confidence_angle_deg))).clamp(max=1))
+                  * (angle / math.radians(full_confidence_angle_deg)).clamp(max=1))
     confidence = torch.where(count >= min_inliers, confidence, torch.zeros_like(confidence))
     motion = torch.where(confidence[:, None] > 0, motion, torch.zeros_like(motion))
     return SceneFlow(motion, confidence, inliers, residual_px)
