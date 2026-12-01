@@ -65,26 +65,68 @@ def jitter_region(model) -> seq_metrics.TexelRegion:
     return seq_metrics.TexelRegion(JITTER_REGION, model.texels_in_vertex_group(JITTER_REGION))
 
 
-@gin.configurable(denylist=['plan', 'jitter_region'])
-def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None, raft_check: bool = False
+# Correspondence error is averaged per face area: the template's vertex groups, by the name metrics.json uses.
+# Whether the lips are in fitting_region_skin or in mouth is checked by the RAFT accuracy check (#52).
+FACE_AREAS = {'skin': 'fitting_region_skin', 'eyes': 'eyes', 'mouth': 'mouth', 'ears': 'ears'}
+
+
+def face_areas(model) -> list[seq_metrics.TexelRegion]:
+    return [seq_metrics.TexelRegion(area, model.texels_in_vertex_group(group)) for area, group in FACE_AREAS.items()]
+
+
+def registered_texel_positions(model):
+    """(ctx) -> (L, 3) the frame's registered mesh (the batch's 'verts', dataset coordinates, metres) read at every
+    masked texel: barycentric interpolation on the texel's template triangle, as for the p2p loss's targets."""
+    def positions(ctx):
+        return model._masked_uvgridfeats_from_vertfeats(ctx.batch['verts'].float())[0]
+    return positions
+
+
+def registered_meshes_missing(capture):
+    """Why the capture has no registered meshes to score correspondence error against, or None if it has them."""
+    archive = getattr(capture, 'registered_mesh_archive', None)
+    if archive is None:
+        return f'{type(capture).__name__} captures have no registered meshes'
+    if not archive.is_file():
+        return (f'no registered meshes on disk: {archive} is missing (scripts/data/download_ava256.py '
+                '--assets kinematic_tracking)')
+    return None
+
+
+def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
+    """Correspondence error per face area if the capture has registered meshes on disk, else a note saying why not."""
+    missing = registered_meshes_missing(capture)
+    if missing:
+        return seq_metrics.CorrespondenceErrorNotComputed(missing)
+    return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model))
+
+
+@gin.configurable(denylist=['plan', 'jitter_region', 'correspondence', 'areas'])
+def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
+                            correspondence: seq_metrics.MetricCollector = None,
+                            areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False
                             ) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
-    jitter averages over (all masked texels if None), the face skin in a real run.
+    jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
+    (`correspondence_collector`), left out if None. areas: the face areas (`face_areas`).
 
     raft_check: also run the RAFT accuracy check (match/sequence_eval/flow_check.py, metrics.json's 'raft_check'
-      section) on the same skin region, from the held-out cameras. Off by default: it adds a motion render per frame
+      section) on the 'skin' face area, from the held-out cameras. Off by default: it adds a motion render per frame
       and RAFT-large on the CPU per pair and held-out camera.
     """
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
     # RAFT for the temporal metrics runs on the CPU (~2.5 s per pair): the model still holds the GPU.
     collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
+    if correspondence is not None:
+        collectors.append(correspondence)
     if raft_check:
         if not plan.heldout_camera_ids:
             raise ValueError('The RAFT accuracy check scores the rendered video of the held-out cameras; this run has '
                              'no held-out cameras')
-        collectors.append(flow_check.RaftAccuracyCheck(jitter_region))
+        (skin,) = [area for area in areas or [] if area.name == 'skin']
+        collectors.append(flow_check.RaftAccuracyCheck(skin))
     return collectors
 
 
@@ -228,7 +270,9 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
     runner.eval()
 
     panels = build_panels(plan, opt)
-    collectors = build_metric_collectors(plan, jitter_region(runner.get_unwrapped_model()))
+    model = runner.get_unwrapped_model()
+    collectors = build_metric_collectors(plan, jitter_region(model), correspondence_collector(capture, model),
+                                         areas=face_areas(model))
     video = seq_outputs.GridVideoWriter(out_dir, n_frames=plan.n_output_frames, fps=fps)
     preview = seq_outputs.GridVideoWriter(out_dir, n_frames=len(sequence), fps=preview_fps,
                                           name=seq_outputs.PREVIEW_VIDEO)

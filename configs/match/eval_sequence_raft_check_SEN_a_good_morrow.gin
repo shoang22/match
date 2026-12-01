@@ -3,8 +3,9 @@
 # TCE049's SEN_a_good_morrow_to_you_my_boy segment, plus metrics.json's 'raft_check' section. For each consecutive pair of
 # frames and each of the 3 held-out cameras, the render of frame t also draws the true motion of every visible texel into
 # frame t+1 (the answer key); RAFT-large runs on the rendered video (white background, on the CPU) and is scored against it on
-# skin (fitting_region_skin), on near-opaque pixels away from motion edges. The section has the median end-point error per
-# pair in px and mm (converted with the rendered depth), the median over pairs, and 'pass': median <= 1 mm.
+# skin (face area 'skin' = fitting_region_skin, FACE_AREAS in the script), on near-opaque pixels away from motion edges. The
+# section has the median end-point error per pair in px and mm (converted with the rendered depth), the median over pairs, and
+# 'pass': median <= 1 mm.
 #
 # Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply. On top of its ~27 min, the
 # check adds RAFT-large on the CPU for 39 pairs x 3 cameras (~5 min) and one extra render per frame.

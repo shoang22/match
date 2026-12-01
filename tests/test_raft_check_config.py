@@ -16,7 +16,8 @@ import eval_sequence_script
 
 eval_sequence = eval_sequence_script.load()
 RAFT_CHECK_CONFIG = 'configs/match/eval_sequence_raft_check_SEN_a_good_morrow.gin'
-SKIN = seq_metrics.TexelRegion('fitting_region_skin', None)
+SKIN = seq_metrics.TexelRegion('skin', None)
+AREAS = [seq_metrics.TexelRegion('eyes', None), SKIN, seq_metrics.TexelRegion('mouth', None)]
 
 
 def plan(heldout_camera_ids, fixed_view_camera):
@@ -41,11 +42,11 @@ def config():
 
 
 def test_the_check_is_off_by_default():
-    assert raft_checks(eval_sequence.build_metric_collectors(HELDOUT, jitter_region=SKIN)) == []
+    assert raft_checks(eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS)) == []
 
 
-def test_turned_on_it_scores_the_skin_region_after_the_other_collectors():
-    collectors = eval_sequence.build_metric_collectors(HELDOUT, jitter_region=SKIN, raft_check=True)
+def test_turned_on_it_scores_the_skin_face_area_after_the_other_collectors():
+    collectors = eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS, raft_check=True)
 
     (check,) = raft_checks(collectors)
     assert check.region is SKIN
@@ -54,7 +55,7 @@ def test_turned_on_it_scores_the_skin_region_after_the_other_collectors():
 
 def test_it_needs_heldout_cameras():
     with pytest.raises(ValueError, match='held-out'):
-        eval_sequence.build_metric_collectors(plan([], '401875'), jitter_region=SKIN, raft_check=True)
+        eval_sequence.build_metric_collectors(plan([], '401875'), areas=AREAS, raft_check=True)
 
 
 @pytest.mark.skipif(not (ASSETS / 'pretrained_models/match/uv_res_1024/config_0.gin').is_file(),
@@ -62,7 +63,7 @@ def test_it_needs_heldout_cameras():
 def test_the_tce049_config_runs_the_check_on_every_frame_of_the_segment_from_the_heldout_cameras(config):
     config(RAFT_CHECK_CONFIG)
 
-    assert raft_checks(eval_sequence.build_metric_collectors(HELDOUT, jitter_region=SKIN))
+    assert raft_checks(eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS))
     assert gin.query_parameter('%SEGMENT') == 'SEN_a_good_morrow_to_you_my_boy'
     assert gin.query_parameter('%NFRAMES') == -1
     assert gin.query_parameter('%HELDOUT_CAMERA_IDS') == list(HELDOUT_CAMERAS)
