@@ -36,3 +36,7 @@ The pixels where estimated optical flow is trusted enough to score or train agai
 
 **Noise floor**:
 RAFT's own error on real footage, estimated from the forward-backward round trip: how far a pixel ends up from itself after following the forward flow and then the backward flow. An end-point error near it is flow noise, not sliding.
+
+**Agreeing cameras**:
+For one texel and frame pair, the input cameras whose flow its triangulated 3D motion was solved from: cameras that see the texel (its depth agrees with a depth render of the model), whose flow passes the reliability mask at its pixel, and that outlier rejection kept. With fewer than 3 the texel's 3D motion is not recovered (zero confidence).
+_Avoid_: inlier cameras (in prose; `inliers` in code)
