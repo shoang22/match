@@ -243,3 +243,56 @@ def test_the_noise_floor_is_rafts_round_trip_error_next_to_the_end_point_error()
     assert math.isclose(summary['noise_floor_mm'], 6.0, rel_tol=1e-5)
     assert math.isclose(summary['epe_over_noise_floor'], 20.0 / 6.0, rel_tol=1e-5)
     assert summary['n_pairs'] == 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='the Gaussian rasterizer needs CUDA')
+def test_the_rendered_motion_and_credit_find_the_texels_that_slide():
+    # The surfel plane (tests/surfel_plane.py) moves 0.03 world units right and the crop moves (5, -3) px; RAFT sees
+    # that motion on the right half of the image and 0.5 px more downward motion on the left half. The texels drawn
+    # on the left move 0.5 px unlike the footage there: they slide by 0.5 px * 1000 mm / 64 px at the plane's depth.
+    from types import SimpleNamespace
+
+    from match.models.gsplat_renderer.gsplat_renderer import GSplatRenderer
+    import surfel_plane
+
+    shift, crop_shift_px = (0.03, 0.0, 0.0), (5.0, -3.0)
+    first = surfel_plane.plane()
+    second = dict(first, xyz=first['xyz'] + torch.tensor(shift, device='cuda')[None, None, :, None, None])
+    cameras = [surfel_plane.camera(), surfel_plane.camera(crop_shift_px)]
+    renderer = GSplatRenderer(twoDgs=True)
+    runner = SimpleNamespace(get_unwrapped_model=lambda: SimpleNamespace(gs_renderer=renderer))
+    h, w = surfel_plane.H, surfel_plane.W
+    ctxs = []
+    for i, (gaussians, (C2W, fxfycxcy)) in enumerate(zip([first, second], cameras)):
+        view = HeldOutView(CAMERAS[0], torch.zeros(3, h, w), torch.full((3, h, w), float(i)), torch.ones(1, h, w),
+                           C2W[0, 0], fxfycxcy[0, 0])
+        ctxs.append(FrameContext(runner=runner, frame_index=i, frame_id=FRAMES[i], batch=None, gaussians=gaussians,
+                                 heldout={CAMERAS[0]: view}, fixed_view_camera=CAMERAS[0], output_frame_indices=[i]))
+    fx_px = surfel_plane.FXFYCXCY[0] * w  # 64 px at Z = 1 m
+    true_flow = torch.tensor([fx_px * shift[0] / surfel_plane.Z - crop_shift_px[0], -crop_shift_px[1]])
+    forward = true_flow[None, :, None, None].repeat(1, 1, h, w)
+    forward[:, 1, :, :w // 2] += 0.5
+
+    def raft(first_images, second_images):
+        return forward if first_images[0, 0, 0, 0] < second_images[0, 0, 0, 0] else -forward
+
+    n_texels = first['xyz'].shape[-2]
+    collector = SlidingDiagnostic([TexelRegion('skin', torch.ones(n_texels, dtype=torch.bool))], flow_estimator=raft)
+    for ctx in ctxs:
+        collector.add_frame(ctx)
+    sliding = collector.finish()['sliding']
+    texels = collector.texel_sliding()
+
+    # Texels well inside each half (the plane's x in world units; the image centre is at x = 0).
+    x = first['xyz'][0, 0, 0, :, 0].cpu()
+    y = first['xyz'][0, 0, 1, :, 0].cpu()
+    inside = (y.abs() < 0.25) & (texels['weight'] > 0)
+    left, right = inside & (x > -0.4) & (x < -0.1), inside & (x > 0.1) & (x < 0.4)
+    assert left.sum() > 100 and right.sum() > 100
+    sliding_mm = 0.5 * 1000.0 / fx_px
+    assert torch.allclose(texels['epe_mm'][left], torch.tensor(sliding_mm, dtype=torch.float64), atol=0.05)
+    assert torch.allclose(texels['epe_mm'][right], torch.tensor(0.0, dtype=torch.float64), atol=0.05)
+    # Every pixel is drawn by opaque surfels: the blending weight credited to the texels adds up to the scored pixels.
+    skin = sliding['per_pair'][FRAMES[1]]['areas']['skin']
+    assert math.isclose(texels['weight'].sum().item(), skin['n_pixels'], rel_tol=1e-3)
+    assert math.isclose(skin['noise_floor_px'], 0.0, abs_tol=1e-4)
