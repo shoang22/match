@@ -25,6 +25,9 @@ Either the rendered-flow loss or the scene-flow loss, when the distinction doesn
 A texel creeping off its assigned spot of skin onto neighbouring skin over the frames of a sequence, while each frame on its own looks plausible.
 _Avoid_: following, swimming
 
+**Accumulated drift**:
+Our own sliding metric, not one from the literature: per texel and held-out camera, the sum over a clip's frame pairs of the texel's signed difference between its rendered motion and the optical flow, in mm. Steady creep adds up even when each pair's difference is below flow noise; noise that changes sign cancels.
+
 **Correspondence error**:
 The distance between a texel's predicted position and the registered-mesh position of the spot it is assigned to, at one frame.
 _Avoid_: identity error

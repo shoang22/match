@@ -6,8 +6,9 @@
 # The section has, per pair and face area (skin, eyes, mouth, ears: FACE_AREAS in the script; the lips are in skin), the median
 # end-point error between MATCH's motion and RAFT's forward flow and RAFT's round-trip error (its noise floor), in px and mm
 # (converted with MATCH's rendered depth), on the pixels metric_util.flow_reliability_mask keeps; and the credit-weighted means
-# of each texel's error. OUT_DIR/sliding_texels.npz has the per-texel sliding (masked texel order, see
-# MatchModel.uv_grid_mask). See SlidingDiagnostic in match/sequence_eval/sliding.py.
+# of each texel's error. The section also has each area's accumulated drift (#54, our own metric) and a breakdown by motion
+# size. OUT_DIR/sliding_texels.npz has the per-texel sliding and drift (masked texel order, see MatchModel.uv_grid_mask) and
+# OUT_DIR/sliding_heatmap.png draws them on the UV grid. See SlidingDiagnostic in match/sequence_eval/sliding.py.
 #
 # Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply.
 # With the diagnostic the run took ~7 min on one RTX 4090 (7.5 s per frame, RAFT-large on the CPU for 39 pairs x 3 cameras x 2 directions).

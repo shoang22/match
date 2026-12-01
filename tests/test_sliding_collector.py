@@ -62,21 +62,23 @@ def collect(match_flow=None, forward=None, backward=None, weights=None, alpha=No
             frames=FRAMES, masks=None, **kwargs):
     """Runs the collector on `frames` with the same made-up inputs for every pair.
 
-    match_flow: MATCH's rendered motion (V, 2, H, W); default: equal to RAFT's forward flow.
+    match_flow: MATCH's rendered motion (V, 2, H, W), or a list of them, one per pair; default: equal to RAFT's
+      forward flow.
     forward, backward: RAFT's flow from the earlier frame to the later and back; default: RAFT_FLOW and its reverse.
     weights: (V, H, W, L) blending weights of the texels; default: block_weights().
     alpha: the rendered opacity (V, 1, H, W); default: opaque. depth_mm: the rendered depth (720 mm: 1 px is 20 mm).
     """
     forward = constant_flow(*RAFT_FLOW) if forward is None else forward
     backward = -forward if backward is None else backward
-    match_flow = forward.clone() if match_flow is None else match_flow
+    match_flows = match_flow if isinstance(match_flow, list) else [match_flow] * (len(frames) - 1)
+    match_flows = [forward.clone() if flow is None else flow for flow in match_flows]
     weights = block_weights() if weights is None else weights
     alpha = torch.ones(len(CAMERAS), 1, H, W) if alpha is None else alpha
 
     def fake_motion(earlier, later, regions):
         assert regions.shape == (len(AREAS), N_TEXELS)
         assert int(earlier.frame_id) < int(later.frame_id)
-        return AnswerKey(flow=match_flow, alpha=alpha, depth_mm=torch.full((len(CAMERAS), 1, H, W), depth_mm),
+        return AnswerKey(flow=match_flows[frames.index(later.frame_id) - 1], alpha=alpha, depth_mm=torch.full((len(CAMERAS), 1, H, W), depth_mm),
                          regions=torch.einsum('vhwl,rl->vrhw', weights, regions.float()))
 
     def fake_credit(frame, values):
@@ -296,3 +298,124 @@ def test_the_rendered_motion_and_credit_find_the_texels_that_slide():
     skin = sliding['per_pair'][FRAMES[1]]['areas']['skin']
     assert math.isclose(texels['weight'].sum().item(), skin['n_pixels'], rel_tol=1e-3)
     assert math.isclose(skin['noise_floor_px'], 0.0, abs_tol=1e-4)
+
+
+def offset(v, block, dx_px, dy_px=0.0):
+    """MATCH's motion: RAFT's flow, but off by (dx, dy) px on camera v's 6-column block."""
+    flow = constant_flow(*RAFT_FLOW)
+    flow[v, 0, :, 6 * block:6 * (block + 1)] += dx_px
+    flow[v, 1, :, 6 * block:6 * (block + 1)] += dy_px
+    return flow
+
+
+def test_motion_that_matches_the_flow_accumulates_no_drift():
+    collector, sections = collect()
+
+    drift = collector.texel_drift()
+    assert (drift['drift_mm'] == 0).all()
+    for area in AREA_TEXELS:
+        assert sections['sliding']['drift']['summary'][area]['drift_mm'] == 0
+
+
+def test_a_texel_off_by_the_same_amount_every_pair_drifts_by_the_sum_of_its_offsets():
+    # Texel 0 (camera 0's block 0, skin) moves 0.5 px further right and 0.25 px further up than the skin every pair,
+    # and texel 4 (camera 1's block 0, skin) 0.75 px less far right. 1 px is 20 mm; two pairs.
+    flow = offset(0, 0, 0.5, -0.25)
+    flow[1, 0, :, 0:6] -= 0.75
+
+    collector, sections = collect(match_flow=flow)
+
+    drift = collector.texel_drift()
+    assert drift['cameras'] == CAMERAS
+    assert torch.allclose(drift['drift_mm'][0, 0], torch.tensor([20.0, -10.0], dtype=torch.float64))
+    assert torch.allclose(drift['drift_mm'][4, 1], torch.tensor([-30.0, 0.0], dtype=torch.float64))
+    assert (drift['drift_mm'][[1, 2, 3, 5, 6, 7]] == 0).all()
+    assert (drift['drift_mm'][0, 1] == 0).all() and (drift['n_pairs'][0] == torch.tensor([2, 0])).all()
+    # Per texel, the size of its drift in the camera(s) that saw it.
+    assert math.isclose(drift['drift_size_mm'][0], math.hypot(20.0, 10.0))
+    assert math.isclose(drift['drift_size_mm'][4], 30.0)
+    # Skin: texels 0, 1, 4, 5 each credited 2 pairs x 6 columns: the mean of their drift sizes.
+    skin = sections['sliding']['drift']['summary']['skin']
+    assert math.isclose(skin['drift_mm'], (math.hypot(20.0, 10.0) + 30.0) / 4)
+
+
+def test_offsets_that_change_sign_between_pairs_cancel_in_the_drift_but_not_in_the_end_point_error():
+    collector, sections = collect(match_flow=[offset(0, 0, 0.5), offset(0, 0, -0.5)])
+
+    drift = collector.texel_drift()
+    assert (drift['drift_mm'] == 0).all()
+    assert math.isclose(collector.texel_sliding()['epe_mm'][0], 10.0)
+    # Two steps of 10 mm in opposite directions: a random walk of those steps would be sqrt(2) * 10 mm from the start.
+    assert math.isclose(drift['random_walk_mm'][0], math.sqrt(2) * 10.0)
+
+
+def test_sliding_is_broken_down_by_the_size_of_the_motion_raft_sees():
+    # Camera 0 sees the face move 0.5 px, camera 1 sees it move 3 px. MATCH is 1 px off in camera 0 and 2 px off in
+    # camera 1, and RAFT's round trip misses by 0.1 px and 0.2 px (1 px is 20 mm). Two pairs.
+    forward = constant_flow(0.5, 0.0)
+    forward[1, 0] = 3.0
+    backward = -forward
+    backward[0, 1], backward[1, 1] = 0.1, 0.2
+    match_flow = forward.clone()
+    match_flow[0, 0] += 1.0
+    match_flow[1, 0] += 2.0
+
+    _, sections = collect(match_flow=match_flow, forward=forward, backward=backward)
+
+    breakdown = sections['sliding']['motion_size']
+    skin = breakdown['areas']['skin']
+    assert [(b['min_px'], b['max_px']) for b in skin] == [(0, 1), (1, 2), (2, 4), (4, 8), (8, 16), (16, None)]
+    small, _, large = skin[:3]
+    assert math.isclose(small['epe_px'], 1.0) and math.isclose(small['epe_mm'], 20.0)
+    assert math.isclose(small['noise_floor_px'], 0.1, rel_tol=1e-3)
+    assert math.isclose(large['epe_px'], 2.0) and math.isclose(large['noise_floor_mm'], 4.0, rel_tol=1e-3)
+    # Skin is columns 0-11 of each camera, two pairs; camera 1's 3 px motion takes columns 21-23 out of the image,
+    # which is not skin.
+    assert small['n_pixels'] == large['n_pixels'] == 2 * H * 12
+    assert all(b['n_pixels'] == 0 and math.isnan(b['epe_px']) for b in skin[3:] + [skin[1]])
+    assert 'forward flow' in breakdown['binned_by']
+
+
+# The texels' places in a 4 x 4 UV grid: the masked cells in row-major order (MatchModel.uv_grid_mask).
+UV_MASK = torch.tensor([[0, 1, 1, 0], [1, 1, 1, 1], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=torch.bool)
+
+
+def test_uv_image_puts_each_texel_at_its_place_in_the_uv_grid():
+    from match.sequence_eval.uv_maps import uv_image
+
+    image = uv_image(torch.arange(N_TEXELS, dtype=torch.float64), UV_MASK)
+
+    assert image.shape == (4, 4)
+    assert image[0, 1] == 0 and image[0, 2] == 1 and image[1, 0] == 2 and image[2, 1] == 6 and image[3, 3] == 7
+    assert torch.isnan(image[~UV_MASK]).all()
+
+
+def test_the_run_writes_a_uv_heatmap_of_each_texels_sliding_and_drift(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    _, sections = collect(match_flow=offset(0, 0, 0.5), out_dir=tmp_path, uv_mask=UV_MASK)
+
+    sliding = sections['sliding']
+    image = Image.open(tmp_path / sliding['heatmap_file'])
+    assert image.format == 'PNG' and image.width > 400
+    texels = np.load(tmp_path / sliding['texels_file'])
+    assert (texels['uv_mask'] == UV_MASK.numpy()).all()
+    assert np.allclose(texels['drift_mm'][0, 0], [20.0, 0.0]) and texels['drift_size_mm'][0] == 20.0
+    assert texels['cameras'].tolist() == CAMERAS
+
+
+def test_the_heatmap_shows_the_credit_weighted_mean_over_each_texels_uv_neighbourhood():
+    from match.sequence_eval.uv_maps import uv_image
+
+    values = torch.tensor([1.0, 3.0, 0.0, 9.0, 100.0, 0.0, 0.0, 5.0], dtype=torch.float64)
+    weight = torch.tensor([1.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0], dtype=torch.float64)
+
+    image = uv_image(values, UV_MASK, weight=weight, neighbourhood=3)
+
+    # The cell (0, 2) (texel 1) sees texels 0, 1 (row 0) and 3, 4, 5 (row 1); texel 4's 100 has no weight.
+    assert math.isclose(image[0, 2], (1 * 1 + 3 * 3 + 9 * 1) / 5)
+    # The cell (3, 3) (texel 7) sees only itself: 5; cells without a texel stay empty.
+    assert math.isclose(image[3, 3], 5) and torch.isnan(image[~UV_MASK]).all()
+    # Texel 6's cell (2, 1) sees texels 2-5 and 6 with weight 1 (texel 3) only.
+    assert math.isclose(image[2, 1], 9)

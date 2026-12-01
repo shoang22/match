@@ -15,12 +15,21 @@ from typing import Callable
 import numpy as np
 import torch
 
-from match.sequence_eval.flow_check import (LIPS, REGION_WEIGHT_MIN, MotionFrame, _median, raft_forward_flow,
-                                            render_answer_key)
+from match.sequence_eval.flow_check import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, _median,
+                                            raft_forward_flow, render_answer_key)
 from match.sequence_eval.metrics import TexelRegion, summarize
+from match.sequence_eval.uv_maps import write_uv_heatmaps
 from match.utils import metric_util
 
 TEXELS_FILE = 'sliding_texels.npz'
+HEATMAP_FILE = 'sliding_heatmap.png'
+RATIO_PANEL = 'Accumulated drift / random walk of the same steps\n(about 1: noise; up to sqrt(n_pairs): steady creep)'
+DRIFT_METRIC = ("Accumulated drift is our own metric, not one from the literature: per texel and held-out camera, the "
+                "sum over the clip's pairs of the texel's signed difference between MATCH's rendered motion and RAFT's "
+                "forward flow (mm), so steady creep smaller than per-pair noise adds up. drift_mm is the credit-weighted "
+                "mean over the area's texels of each texel's drift size; random_walk_mm is what a random walk of the "
+                "same per-pair steps would reach on average, so drift_over_random_walk is about 1 for noise and up to "
+                "sqrt(n_pairs) for steady creep.")
 
 
 def credit_to_texels(renderer, frame: MotionFrame, values: torch.Tensor, device='cuda') -> torch.Tensor:
@@ -69,7 +78,18 @@ class SlidingDiagnostic:
       render_answer_key with the model's renderer (ctx.runner).
     credit: (frame: MotionFrame, values (V, K, H, W)) -> (L, K), credit_to_texels; default: with the model's renderer.
     flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default: RAFT-large on the CPU.
-    out_dir: if set, finish() writes the per-texel sliding there (TEXELS_FILE, see texel_sliding()).
+    out_dir: if set, finish() writes the per-texel sliding and drift there (TEXELS_FILE, see texel_sliding() and
+      texel_drift(), with the UV grid's mask 'uv_mask') and their UV heatmap (HEATMAP_FILE).
+    uv_mask: (uv_res, uv_res) bool, the texels' cells of the UV grid (MatchModel.uv_grid_mask[..., 0]); default: the
+      model's (ctx.runner), when out_dir is set.
+    heatmap_neighbourhood, heatmap_min_weight: the heatmap shows, at each texel, the credit-weighted mean over the
+      heatmap_neighbourhood x heatmap_neighbourhood texels around it in the UV grid (a held-out pixel covers several
+      texels of the 1024 x 1024 grid, so single texels are noisy and many get no credit), and no data where those
+      texels were credited with less blending weight than heatmap_min_weight over the whole run (in pixels).
+
+    Accumulated drift (our own metric, not one from the literature; texel_drift()): per texel and camera, the sum
+    over pairs of its credit-weighted signed difference between MATCH's motion and RAFT's flow, so steady creep
+    smaller than per-pair noise adds up while noise that changes sign cancels.
 
     JSON section 'sliding':
       'units', 'cameras', 'areas': {area: n_texels}, 'lips', 'mask': the reliability mask's thresholds
@@ -86,7 +106,14 @@ class SlidingDiagnostic:
                          'epe_over_noise_floor': epe_mm / noise_floor_mm,
                          'texel_epe_mm', 'texel_noise_floor_mm': credit-weighted means over all pairs,
                          'n_texels_scored': texels with any credit, 'n_pairs', 'worst_pairs' (by epe_mm)}}
-      'texels_file': TEXELS_FILE in out_dir, or None
+      'drift': {'metric': DRIFT_METRIC, which says it is our own,
+                'summary': {area: {'drift_mm', 'random_walk_mm': credit-weighted means over the area's texels of
+                                   texel_drift()'s 'drift_size_mm' and 'random_walk_mm', 'drift_over_random_walk',
+                                   'n_texels': texels with any credit}}}
+      'motion_size': {'binned_by', 'areas': {area: [{'min_px', 'max_px' (None for the open last bin), 'epe_px',
+                                                    'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'n_pixels'}]}}:
+        by the size of RAFT's forward flow (MOTION_BIN_EDGES_PX), medians of the scored pixels pooled over all pairs
+      'texels_file', 'heatmap_file': TEXELS_FILE and HEATMAP_FILE in out_dir, or None
     """
 
     PIXEL_SCORES = ('epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'noise_floor_unchecked_px',
@@ -94,18 +121,27 @@ class SlidingDiagnostic:
 
     def __init__(self, areas: list[TexelRegion], opacity_min: float = metric_util.RELIABILITY['opacity_min'],
                  motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
-                 out_dir=None):
+                 out_dir=None, uv_mask: torch.Tensor = None, heatmap_neighbourhood: int = 9,
+                 heatmap_min_weight: float = 1.0):
         self.areas = areas
         self.opacity_min = opacity_min
         self.motion = motion
         self.credit = credit
         self.flow_estimator = flow_estimator or raft_forward_flow
         self.out_dir = out_dir
+        self.uv_mask = uv_mask
+        self.heatmap_neighbourhood = heatmap_neighbourhood
+        self.heatmap_min_weight = heatmap_min_weight
         self.previous = None
         self.cameras = []
         self.per_pair = {}
         # per texel, over all pairs: credited weight, and credited end-point error and noise floor in mm
         self.texel_sums = None
+        # per texel and camera, over all pairs: the sum of signed differences (mm, x and y), of their squared sizes,
+        # the credited weight and the number of pairs credited (see texel_drift())
+        self.drift_sums = self.drift_squares = self.drift_weight = self.drift_pairs = None
+        # area -> the scored pixels' (motion bin, *PIXEL_SCORES[:4]) per pair, for the motion-size breakdown
+        self.pooled = {}
 
     def add_frame(self, ctx):
         if self.motion is None or self.credit is None:
@@ -113,6 +149,8 @@ class SlidingDiagnostic:
             self.motion = self.motion or (lambda earlier, later, regions: render_answer_key(renderer, earlier, later,
                                                                                             regions))
             self.credit = self.credit or (lambda frame, values: credit_to_texels(renderer, frame, values))
+        if self.out_dir is not None and self.uv_mask is None:
+            self.uv_mask = ctx.runner.get_unwrapped_model().uv_grid_mask[..., 0].cpu()
         current = MotionFrame.from_context(ctx)
         if current.real is None or current.masks is None:
             raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; frame '
@@ -144,12 +182,22 @@ class SlidingDiagnostic:
             return torch.where(scored, x, 0.0)
 
         credited = self.credit(earlier, torch.cat([scored.float(), where_scored(pixel_scores['epe_mm']),
-                                                   where_scored(pixel_scores['noise_floor_mm'])], dim=1)).double()
+                                                   where_scored(pixel_scores['noise_floor_mm']),
+                                                   self._per_camera_differences(scored, motion.flow - forward,
+                                                                                mm_per_px)], dim=1)).double()
+        self._add_drift(credited[:, 3:])
+        credited = credited[:, :3]
         self.texel_sums = credited if self.texel_sums is None else self.texel_sums + credited
 
+        motion_bin = torch.bucketize(forward.norm(dim=1, keepdim=True),
+                                     torch.tensor(MOTION_BIN_EDGES_PX[1:], dtype=forward.dtype), right=True)
         areas = {}
         for i, area in enumerate(self.areas):
             pixels = motion.regions[:, i:i + 1] >= REGION_WEIGHT_MIN
+            # float16 keeps the pooled scores of a 40-frame run in a few hundred MB
+            self.pooled.setdefault(area.name, []).append(
+                (motion_bin[scored & pixels].to(torch.int8),
+                 *(pixel_scores[name][scored & pixels].half() for name in self.PIXEL_SCORES[:4])))
             scores = {name: _median(values[scored & pixels]) for name, values in pixel_scores.items()}
             scores['noise_floor_unchecked_px'] = _median(noise_px[unchecked & pixels])
             scores['noise_floor_unchecked_mm'] = _median(pixel_scores['noise_floor_mm'][unchecked & pixels])
@@ -160,6 +208,69 @@ class SlidingDiagnostic:
         kept = {name: int(part.sum()) for name, part in parts.items()}
         kept['all'] = int(scored.sum())
         return {'previous_frame': earlier.frame_id, 'n_pixels_kept': kept, 'areas': areas}
+
+    @staticmethod
+    def _per_camera_differences(scored, difference_px, mm_per_px):
+        """(V, 3V, H, W): for each camera v, channels 3v..3v+2 are [scored, scored * dx_mm, scored * dy_mm] on camera
+        v's pixels and zero on the others', so crediting them gives each texel's weight and signed difference per
+        camera (image directions differ between cameras, so the signed differences can't be summed over them)."""
+        n_cameras = scored.shape[0]
+        signed = torch.cat([scored.float(), torch.where(scored, difference_px * mm_per_px, 0.0)], dim=1)
+        channels = torch.zeros(n_cameras, n_cameras, 3, *scored.shape[-2:], dtype=signed.dtype)
+        channels[torch.arange(n_cameras), torch.arange(n_cameras)] = signed
+        return channels.flatten(1, 2)
+
+    def _add_drift(self, credited):
+        """Adds one pair's signed difference per texel and camera (credited: (L, 3V), from _per_camera_differences):
+        the credit-weighted mean of MATCH's motion minus RAFT's flow over the texel's scored pixels in that camera."""
+        credited = credited.unflatten(1, (-1, 3))
+        weight, signed = credited[..., 0], credited[..., 1:]
+        seen = weight > 0
+        step = torch.where(seen[..., None], signed / weight.clamp_min(1e-300)[..., None], 0.0)
+        if self.drift_sums is None:
+            self.drift_sums = torch.zeros_like(step)
+            self.drift_squares = torch.zeros_like(weight)
+            self.drift_weight = torch.zeros_like(weight)
+            self.drift_pairs = torch.zeros_like(weight, dtype=torch.long)
+        self.drift_sums += step
+        self.drift_squares += step.pow(2).sum(-1)
+        self.drift_weight += weight
+        self.drift_pairs += seen
+
+    def texel_drift(self) -> dict:
+        """Accumulated drift (our own metric, not one from the literature), per texel over all pairs so far.
+
+        In each pair and held-out camera, a texel's signed difference is the credit-weighted mean of MATCH's rendered
+        motion minus RAFT's forward flow (mm, in the camera's image directions) over the scored pixels it drew; its
+        drift in that camera is the sum of those over the pairs in which it drew a scored pixel. Slow creep in a
+        steady direction adds up, flow noise that changes sign from pair to pair cancels.
+
+        Returns 'cameras' and:
+          'drift_mm': (L, V, 2) float64, the drift per camera (x right, y down);
+          'random_walk_mm': (L,) the distance a random walk of the same steps would reach on average,
+            sqrt(sum over pairs of |step|^2) per camera: drift near it is what independent noise gives, and steady
+            creep over n pairs reaches sqrt(n) times it;
+          'drift_size_mm': (L,) |drift| per camera, averaged over cameras weighted by the texel's credited weight
+            in each ('random_walk_mm' likewise); nan for a texel with no credit;
+          'weight': (L, V) the credited weight per camera; 'n_pairs': (L, V) the pairs in which it was credited.
+        """
+        if self.drift_sums is None:
+            n_texels, n_cameras = (self.areas[0].texels.numel() if self.areas else 0), len(self.cameras)
+            empty = torch.zeros(n_texels, n_cameras, dtype=torch.float64)
+            return {'cameras': list(self.cameras), 'drift_mm': torch.zeros(n_texels, n_cameras, 2, dtype=torch.float64),
+                    'drift_size_mm': empty[:, 0] + math.nan, 'random_walk_mm': empty[:, 0] + math.nan,
+                    'weight': empty, 'n_pairs': empty.long()}
+        weight = self.drift_weight
+        total = weight.sum(1)
+        seen = total > 0
+
+        def over_cameras(per_camera):
+            return torch.where(seen, (per_camera * weight).sum(1) / total.clamp_min(1e-300), math.nan)
+
+        return {'cameras': list(self.cameras), 'drift_mm': self.drift_sums,
+                'drift_size_mm': over_cameras(self.drift_sums.norm(dim=-1)),
+                'random_walk_mm': over_cameras(self.drift_squares.sqrt()),
+                'weight': weight, 'n_pairs': self.drift_pairs}
 
     @staticmethod
     def _texel_means(credited, area):
@@ -200,14 +311,67 @@ class SlidingDiagnostic:
             summary[area.name] = entry
         return summary
 
+    def _motion_size(self):
+        edges = list(MOTION_BIN_EDGES_PX) + [None]
+        areas = {}
+        for area in self.areas:
+            pooled = self.pooled.get(area.name, [])
+            bins, *scores = ((torch.cat(column) for column in zip(*pooled)) if pooled else (torch.zeros(0),) * 5)
+            areas[area.name] = [
+                {'min_px': edges[b], 'max_px': edges[b + 1],
+                 **{name: _median(values[bins == b]) for name, values in zip(self.PIXEL_SCORES[:4], scores)},
+                 'n_pixels': int((bins == b).sum())}
+                for b in range(len(edges) - 1)]
+        return {'binned_by': "the size of RAFT's forward flow at the pixel, px (the motion the camera saw)",
+                'areas': areas}
+
+    def _drift_summary(self):
+        drift = self.texel_drift()
+        weight = drift['weight'].sum(1)
+        summary = {}
+        for area in self.areas:
+            texels = area.texels.cpu() & (weight > 0)
+            w = weight[texels]
+            entry = {name: float((drift[name][texels] * w).sum() / w.sum()) if w.sum() > 0 else math.nan
+                     for name in ('drift_size_mm', 'random_walk_mm')}
+            summary[area.name] = {'drift_mm': entry['drift_size_mm'], 'random_walk_mm': entry['random_walk_mm'],
+                                  'drift_over_random_walk': (entry['drift_size_mm'] / entry['random_walk_mm']
+                                                             if entry['random_walk_mm'] > 0 else math.nan),
+                                  'n_texels': int(texels.sum())}
+        return {'metric': DRIFT_METRIC, 'summary': summary}
+
     def _write_texels(self):
         if self.out_dir is None:
             return None
-        texels = self.texel_sliding()
+        texels, drift = self.texel_sliding(), self.texel_drift()
         np.savez_compressed(Path(self.out_dir) / TEXELS_FILE, n_pairs=len(self.per_pair),
                             **{k: v.numpy().astype(np.float32) for k, v in texels.items()},
+                            **{k: drift[k].numpy().astype(np.float32)
+                               for k in ('drift_mm', 'drift_size_mm', 'random_walk_mm')},
+                            drift_weight=drift['weight'].numpy().astype(np.float32),
+                            drift_n_pairs=drift['n_pairs'].numpy().astype(np.int16), cameras=np.array(drift['cameras']),
+                            uv_mask=self.uv_mask.cpu().numpy(),
                             **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas})
         return TEXELS_FILE
+
+    def _write_heatmap(self):
+        """The UV heatmap of each texel's sliding and drift (see heatmap_neighbourhood)."""
+        if self.out_dir is None:
+            return None
+        texels, drift = self.texel_sliding(), self.texel_drift()
+        panels = {"End-point error between MATCH's motion and RAFT, mm": texels['epe_mm'],
+                  "RAFT's round-trip noise floor, mm": texels['noise_floor_mm'],
+                  'Accumulated drift (our own metric), mm\n|sum over pairs of the signed difference|':
+                  drift['drift_size_mm'],
+                  RATIO_PANEL: drift['drift_size_mm'] / drift['random_walk_mm']}
+        n = self.heatmap_neighbourhood
+        write_uv_heatmaps(Path(self.out_dir) / HEATMAP_FILE, panels, self.uv_mask, weight=texels['weight'],
+                          neighbourhood=n, min_weight=self.heatmap_min_weight,
+                          areas={a.name: a.texels for a in self.areas},
+                          vmax={RATIO_PANEL: math.sqrt(max(len(self.per_pair), 1))},
+                          title=f'Sliding per texel over {len(self.per_pair)} pairs, cameras {", ".join(self.cameras)}: '
+                                f'credit-weighted mean over {n} x {n} texels')
+        return HEATMAP_FILE
 
     def finish(self):
         return {'sliding': {
@@ -215,5 +379,7 @@ class SlidingDiagnostic:
             'cameras': self.cameras, 'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS,
             'mask': {**metric_util.RELIABILITY, 'opacity_min': self.opacity_min,
                      'region_weight_min': REGION_WEIGHT_MIN},
-            'per_pair': self.per_pair, 'summary': self._summary(), 'texels_file': self._write_texels(),
+            'per_pair': self.per_pair, 'summary': self._summary(), 'drift': self._drift_summary(),
+            'motion_size': self._motion_size(),
+            'texels_file': self._write_texels(), 'heatmap_file': self._write_heatmap(),
         }}
