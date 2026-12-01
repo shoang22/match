@@ -132,9 +132,10 @@ class SlidingDiagnostic:
         pixel_scores = {'epe_px': epe_px, 'epe_mm': epe_px * mm_per_px,
                         'noise_floor_px': noise_px, 'noise_floor_mm': noise_px * mm_per_px}
 
-        parts = metric_util.flow_reliability_parts(forward, backward, earlier.masks, later.masks, motion.alpha,
-                                                   self.opacity_min)
-        scored = parts['consistent'] & parts['off_boundary'] & parts['foreground'] & parts['near_opaque']
+        reliability = (forward, backward, earlier.masks, later.masks, motion.alpha, self.opacity_min)
+        scored = metric_util.flow_reliability_mask(*reliability)
+        # the parts, to count what each keeps and to give the noise floor without the forward-backward test's cap
+        parts = metric_util.flow_reliability_parts(*reliability)
         unchecked = parts['off_boundary'] & parts['foreground'] & parts['near_opaque']
 
         def where_scored(x):

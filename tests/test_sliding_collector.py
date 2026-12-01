@@ -12,6 +12,7 @@ known by hand.
 """
 import math
 
+import pytest
 import torch
 
 from match.sequence_eval.context import FrameContext, HeldOutView
@@ -116,3 +117,73 @@ def test_motion_that_matches_the_flow_has_zero_end_point_error_and_zero_noise_fl
     # Texel 3 draws columns 18-23 of camera 0; the last column's pixels move out of the image and are left out.
     assert texels['weight'][3] == 2 * H * 5 and texels['weight'][0] == 2 * H * 6  # summed over both pairs
     assert (texels['epe_mm'] == 0).all()
+
+
+# Columns of each face area's pixels in each camera (block_weights: 6-column blocks, texels 0-3 and 4-7).
+AREA_COLUMNS = {'skin': {0: range(0, 12), 1: range(0, 12)}, 'eyes': {0: range(12, 18), 1: range(12, 18)},
+                'mouth': {0: range(18, 24)}, 'ears': {1: range(18, 24)}}
+LEAVES_THE_IMAGE = {23}  # moving one pixel right, the last column's pixels leave the image
+
+
+def n_kept(area, excluded_columns):
+    excluded = set(excluded_columns) | LEAVES_THE_IMAGE
+    return H * sum(len(set(columns) - excluded) for columns in AREA_COLUMNS[area].values())
+
+
+def translucent(columns):
+    alpha = torch.ones(len(CAMERAS), 1, H, W)
+    alpha[..., columns] = 0.9  # texels blend with the background
+    return {'alpha': alpha}
+
+
+def background_in(frame, columns):
+    masks = [torch.ones(len(CAMERAS), 1, H, W) for _ in FRAMES[:2]]
+    masks[frame][..., columns] = 0.0
+    return {'masks': masks}
+
+
+def hidden_in_later_frame():
+    # In the later frame, columns 6-11 show another surface that came from 3 px further right: the earlier frame's
+    # pixels landing there (columns 5-10) fail the forward-backward test.
+    backward = -constant_flow(*RAFT_FLOW)
+    backward[:, 0, :, 6:12] = 3.0
+    return {'backward': backward}
+
+
+def motion_boundary():
+    # Column 12 moves 1.5 px instead of 1 px: Ruder's test flags the pixels on both sides of the jump.
+    forward = constant_flow(*RAFT_FLOW)
+    forward[:, 0, :, 12] = 1.5
+    return {'forward': forward, 'backward': -constant_flow(*RAFT_FLOW)}
+
+
+EXCLUSIONS = {
+    'not near-opaque': (translucent(slice(6, 12)), range(6, 12)),
+    'background in the earlier frame': (background_in(0, slice(6, 12)), range(6, 12)),
+    'lands on background in the later frame': (background_in(1, slice(6, 12)), range(5, 11)),
+    'fails the forward-backward test': (hidden_in_later_frame(), range(5, 11)),
+    'on a motion boundary': (motion_boundary(), range(11, 13)),
+}
+
+
+@pytest.mark.parametrize('case', EXCLUSIONS)
+def test_pixels_the_reliability_mask_excludes_are_not_scored_or_credited_to_texels(case):
+    inputs, excluded = EXCLUSIONS[case]
+    forward = inputs.get('forward', constant_flow(*RAFT_FLOW))
+    match_flow = forward.clone()
+    match_flow[:, 0, :, list(excluded)] += 10.0  # MATCH is far off on exactly the excluded pixels
+
+    collector, sections = collect(match_flow=match_flow, frames=FRAMES[:2], **inputs)
+
+    sliding = sections['sliding']
+    for area in AREA_TEXELS:
+        scores = area_scores(sliding, FRAMES[1], area)
+        assert scores['n_pixels'] == n_kept(area, excluded)
+        assert scores['epe_px'] == 0 and scores['texel_epe_mm'] == 0
+    assert sliding['per_pair'][FRAMES[1]]['n_pixels_kept']['all'] == len(CAMERAS) * H * (W - len(
+        set(excluded) | LEAVES_THE_IMAGE))
+    texels = collector.texel_sliding()
+    assert not (texels['epe_mm'] > 0).any()
+    if set(range(6, 12)) <= set(excluded):  # texels 1 and 5 draw only columns 6-11: they get no credit
+        assert texels['weight'][1] == texels['weight'][5] == 0
+        assert math.isnan(texels['epe_mm'][1])
