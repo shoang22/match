@@ -62,21 +62,23 @@ def collect(match_flow=None, forward=None, backward=None, weights=None, alpha=No
             frames=FRAMES, masks=None, **kwargs):
     """Runs the collector on `frames` with the same made-up inputs for every pair.
 
-    match_flow: MATCH's rendered motion (V, 2, H, W); default: equal to RAFT's forward flow.
+    match_flow: MATCH's rendered motion (V, 2, H, W), or a list of them, one per pair; default: equal to RAFT's
+      forward flow.
     forward, backward: RAFT's flow from the earlier frame to the later and back; default: RAFT_FLOW and its reverse.
     weights: (V, H, W, L) blending weights of the texels; default: block_weights().
     alpha: the rendered opacity (V, 1, H, W); default: opaque. depth_mm: the rendered depth (720 mm: 1 px is 20 mm).
     """
     forward = constant_flow(*RAFT_FLOW) if forward is None else forward
     backward = -forward if backward is None else backward
-    match_flow = forward.clone() if match_flow is None else match_flow
+    match_flows = match_flow if isinstance(match_flow, list) else [match_flow] * (len(frames) - 1)
+    match_flows = [forward.clone() if flow is None else flow for flow in match_flows]
     weights = block_weights() if weights is None else weights
     alpha = torch.ones(len(CAMERAS), 1, H, W) if alpha is None else alpha
 
     def fake_motion(earlier, later, regions):
         assert regions.shape == (len(AREAS), N_TEXELS)
         assert int(earlier.frame_id) < int(later.frame_id)
-        return AnswerKey(flow=match_flow, alpha=alpha, depth_mm=torch.full((len(CAMERAS), 1, H, W), depth_mm),
+        return AnswerKey(flow=match_flows[frames.index(later.frame_id) - 1], alpha=alpha, depth_mm=torch.full((len(CAMERAS), 1, H, W), depth_mm),
                          regions=torch.einsum('vhwl,rl->vrhw', weights, regions.float()))
 
     def fake_credit(frame, values):
@@ -296,3 +298,52 @@ def test_the_rendered_motion_and_credit_find_the_texels_that_slide():
     skin = sliding['per_pair'][FRAMES[1]]['areas']['skin']
     assert math.isclose(texels['weight'].sum().item(), skin['n_pixels'], rel_tol=1e-3)
     assert math.isclose(skin['noise_floor_px'], 0.0, abs_tol=1e-4)
+
+
+def offset(v, block, dx_px, dy_px=0.0):
+    """MATCH's motion: RAFT's flow, but off by (dx, dy) px on camera v's 6-column block."""
+    flow = constant_flow(*RAFT_FLOW)
+    flow[v, 0, :, 6 * block:6 * (block + 1)] += dx_px
+    flow[v, 1, :, 6 * block:6 * (block + 1)] += dy_px
+    return flow
+
+
+def test_motion_that_matches_the_flow_accumulates_no_drift():
+    collector, sections = collect()
+
+    drift = collector.texel_drift()
+    assert (drift['drift_mm'] == 0).all()
+    for area in AREA_TEXELS:
+        assert sections['sliding']['drift']['summary'][area]['drift_mm'] == 0
+
+
+def test_a_texel_off_by_the_same_amount_every_pair_drifts_by_the_sum_of_its_offsets():
+    # Texel 0 (camera 0's block 0, skin) moves 0.5 px further right and 0.25 px further up than the skin every pair,
+    # and texel 4 (camera 1's block 0, skin) 0.75 px less far right. 1 px is 20 mm; two pairs.
+    flow = offset(0, 0, 0.5, -0.25)
+    flow[1, 0, :, 0:6] -= 0.75
+
+    collector, sections = collect(match_flow=flow)
+
+    drift = collector.texel_drift()
+    assert drift['cameras'] == CAMERAS
+    assert torch.allclose(drift['drift_mm'][0, 0], torch.tensor([20.0, -10.0], dtype=torch.float64))
+    assert torch.allclose(drift['drift_mm'][4, 1], torch.tensor([-30.0, 0.0], dtype=torch.float64))
+    assert (drift['drift_mm'][[1, 2, 3, 5, 6, 7]] == 0).all()
+    assert (drift['drift_mm'][0, 1] == 0).all() and (drift['n_pairs'][0] == torch.tensor([2, 0])).all()
+    # Per texel, the size of its drift in the camera(s) that saw it.
+    assert math.isclose(drift['drift_size_mm'][0], math.hypot(20.0, 10.0))
+    assert math.isclose(drift['drift_size_mm'][4], 30.0)
+    # Skin: texels 0, 1, 4, 5 each credited 2 pairs x 6 columns: the mean of their drift sizes.
+    skin = sections['sliding']['drift']['summary']['skin']
+    assert math.isclose(skin['drift_mm'], (math.hypot(20.0, 10.0) + 30.0) / 4)
+
+
+def test_offsets_that_change_sign_between_pairs_cancel_in_the_drift_but_not_in_the_end_point_error():
+    collector, sections = collect(match_flow=[offset(0, 0, 0.5), offset(0, 0, -0.5)])
+
+    drift = collector.texel_drift()
+    assert (drift['drift_mm'] == 0).all()
+    assert math.isclose(collector.texel_sliding()['epe_mm'][0], 10.0)
+    # Two steps of 10 mm in opposite directions: a random walk of those steps would be sqrt(2) * 10 mm from the start.
+    assert math.isclose(drift['random_walk_mm'][0], math.sqrt(2) * 10.0)
