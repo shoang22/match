@@ -64,7 +64,8 @@ def collect(key, estimated_flow, frames=FRAMES, **kwargs):
         assert first.shape == second.shape == (len(CAMERAS), 3, H, W)
         return estimated_flow
 
-    collector = RaftAccuracyCheck(SKIN, answer_key=fake_answer_key, flow_estimator=fake_flow_estimator, **kwargs)
+    kwargs.setdefault('flow_estimator', fake_flow_estimator)
+    collector = RaftAccuracyCheck(SKIN, answer_key=fake_answer_key, **kwargs)
     for ctx in contexts(frames):
         collector.add_frame(ctx)
     return collector.finish()
@@ -153,6 +154,18 @@ def test_only_skin_is_scored():
 
     assert pair['median_px'] == 0
     assert pair['n_pixels'] == len(CAMERAS) * (H - H // 4) * W
+
+
+def test_the_summary_is_the_median_over_pairs_and_counts_the_opaque_skin_before_motion_edges():
+    key = answer_key(depth_mm=720.0)  # 1 px is 10 mm
+    flows = iter([key.flow + 1.0 / 2 ** 0.5, key.flow + 3.0 / 2 ** 0.5])  # 1 px off, then 3 px off
+
+    sections = collect(key, None, flow_estimator=lambda first, second: next(flows))
+
+    check = sections['raft_check']
+    assert math.isclose(check['summary']['median_px'], 2.0, rel_tol=1e-5)  # the mean of the middle two
+    assert math.isclose(check['summary']['median_mm'], 20.0, rel_tol=1e-5)
+    assert check['per_pair'][FRAMES[1]]['n_opaque_region_pixels'] == len(CAMERAS) * H * W
 
 
 def test_a_single_frame_has_no_pairs_and_does_not_pass():

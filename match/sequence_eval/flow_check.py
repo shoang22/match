@@ -93,7 +93,8 @@ def motion_edges(flow, radius):
 
 
 def _median(x):
-    return float(x.median()) if x.numel() else math.nan
+    """The median (the mean of the middle two for an even count), nan for no values."""
+    return float(x.float().quantile(0.5)) if x.numel() else math.nan
 
 
 class RaftAccuracyCheck:
@@ -114,9 +115,10 @@ class RaftAccuracyCheck:
 
     JSON section 'raft_check':
       'region': the region scored, 'cameras': the held-out cameras
-      'per_pair': {frame_id: {'previous_frame', 'median_px', 'median_mm', 'n_pixels',
+      'per_pair': {frame_id: {'previous_frame', 'median_px', 'median_mm', 'n_pixels', 'n_opaque_region_pixels',
                               'per_camera': {camera_id: {'median_px', 'median_mm', 'n_pixels'}}}},
-        keyed by the later frame of each pair; the medians pool the scored pixels of all cameras
+        keyed by the later frame of each pair; the medians pool the scored pixels of all cameras;
+        n_opaque_region_pixels counts the near-opaque region pixels before motion edges are left out
       'summary': {'median_px', 'median_mm'}: the median over pairs of the per-pair medians, and
         'worst_pairs' (by mm) as in summarize()
       'scored_pixels': {'opacity_min', 'motion_edge_radius_px', 'region_weight_min'}
@@ -151,14 +153,15 @@ class RaftAccuracyCheck:
         error_px = (flow - key.flow).norm(dim=1, keepdim=True)  # (V, 1, H, W)
         fx_px = earlier.fxfycxcy[:, 0] * earlier.width
         error_mm = error_px * key.depth_mm / fx_px[:, None, None, None]
-        scored = ((key.alpha > self.opacity_min) & ~motion_edges(key.flow, self.motion_edge_radius)
-                  & (key.regions[:, :1] >= REGION_WEIGHT_MIN))
+        opaque_region = (key.alpha > self.opacity_min) & (key.regions[:, :1] >= REGION_WEIGHT_MIN)
+        scored = opaque_region & ~motion_edges(key.flow, self.motion_edge_radius)
         per_camera = {}
         for v, camera in enumerate(earlier.cameras):
             px, mm = error_px[v][scored[v]], error_mm[v][scored[v]]
             per_camera[camera] = {'median_px': _median(px), 'median_mm': _median(mm), 'n_pixels': int(px.numel())}
         return {'previous_frame': earlier.frame_id, 'median_px': _median(error_px[scored]),
-                'median_mm': _median(error_mm[scored]), 'n_pixels': int(scored.sum()), 'per_camera': per_camera}
+                'median_mm': _median(error_mm[scored]), 'n_pixels': int(scored.sum()),
+                'n_opaque_region_pixels': int(opaque_region.sum()), 'per_camera': per_camera}
 
     def finish(self):
         def median_over_pairs(key):
