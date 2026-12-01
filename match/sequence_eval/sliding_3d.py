@@ -21,6 +21,7 @@ from typing import Callable
 import numpy as np
 import torch
 
+from match.sequence_eval import uv_maps
 from match.sequence_eval.flow_check import _median, raft_forward_flow
 from match.sequence_eval.metrics import TexelRegion, summarize
 from match.utils import metric_util, scene_flow_util
@@ -29,6 +30,7 @@ from match.utils.math_util import MM_PER_WORLD_UNIT
 TEXELS_FILE = 'sliding_3d_texels.npz'
 AGREEING_CAMERAS_MAP = 'sliding_3d_agreeing_cameras.png'
 DIFFERENCE_MAP = 'sliding_3d_difference_mm.png'
+DIFFERENCE_NEIGHBOURHOOD = 9  # UV cells, as sliding.py's heatmap
 
 # Triangulation settings from the RAFT accuracy check (#52): RAFT's median end-point error on TCE049's skin is
 # 0.75 px at 7.5 fps. For a 2D error with that median (Rayleigh, sigma 0.64 px) 99% of errors are below 2 px, so a
@@ -88,7 +90,7 @@ class Sliding3D:
     visibility: (frame: InputFrame) -> (V, L) bool, which input cameras see each texel of the frame; default:
       scene_flow_util.rendered_visibility with the model's renderer (ctx.runner) and VISIBILITY.
     uv_mask: (uv_res, uv_res) bool, where the masked texels sit on the UV grid (row-major); default: the model's
-      uv_grid_mask. Needed only for the UV maps.
+      uv_grid_mask (read only with out_dir). Needed only for the UV maps.
     triangulation: keyword arguments of triangulate_scene_flow (default TRIANGULATION).
     chunk: texels triangulated at once (bounds the memory). device: where to triangulate.
     out_dir: if set, finish() writes there the per-texel arrays (TEXELS_FILE) and the UV maps of the agreeing
@@ -131,7 +133,7 @@ class Sliding3D:
         self.texel_sums = None
 
     def add_frame(self, ctx):
-        if self.uv_mask is None:
+        if self.uv_mask is None and self.out_dir is not None:
             self.uv_mask = ctx.runner.get_unwrapped_model().uv_grid_mask[..., 0].cpu()
         current = InputFrame.from_context(ctx)
         if self.visibility is not None:
@@ -245,14 +247,8 @@ class Sliding3D:
                             **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas})
         files = {'texels': TEXELS_FILE, 'agreeing_cameras_map': None, 'difference_map': None}
         if self.uv_mask is not None:
-            write_uv_map(out_dir / AGREEING_CAMERAS_MAP, self.uv_mask, texels['agreeing_cameras'],
-                         'Agreeing input cameras per texel (mean over pairs)', vmin=0, vmax=max(len(self.cameras), 1))
-            difference = texels['difference_mm']
-            finite = difference[difference.isfinite()]
-            vmax = float(finite.quantile(0.99)) if finite.numel() else 1.0
-            write_uv_map(out_dir / DIFFERENCE_MAP, self.uv_mask, difference,
-                         "3D difference, triangulated vs MATCH's motion (mm, confidence-weighted mean over pairs)",
-                         vmin=0, vmax=vmax)
+            write_maps(out_dir, self.uv_mask, texels, len(self.cameras),
+                       {a.name: a.texels.cpu() for a in self.areas})
             files.update(agreeing_cameras_map=AGREEING_CAMERAS_MAP, difference_map=DIFFERENCE_MAP)
         return files
 
@@ -265,20 +261,17 @@ class Sliding3D:
         }}
 
 
-def write_uv_map(path, uv_mask, per_texel, title, vmin, vmax):
-    """Saves per-texel values (L,) as an image on the UV grid (row 0 at the top), grey where nan or off the mask."""
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
 
-    uv_mask = uv_mask.cpu().bool()
-    canvas = torch.full(uv_mask.shape, math.nan, dtype=torch.float64)
-    canvas[uv_mask] = per_texel.double().cpu()
-    cmap = matplotlib.colormaps['viridis'].with_extremes(bad='0.5')
-    fig, axes = plt.subplots(figsize=(8, 7))
-    image = axes.imshow(canvas.numpy(), cmap=cmap, vmin=vmin, vmax=vmax, interpolation='nearest')
-    fig.colorbar(image, ax=axes)
-    axes.set_title(title, fontsize=9)
-    axes.set_axis_off()
-    fig.savefig(path, dpi=150, bbox_inches='tight')
-    plt.close(fig)
+def write_maps(out_dir, uv_mask, texels: dict, n_cameras: int, areas: dict):
+    """The UV maps of texel_triangulation()'s arrays (L,): the agreeing cameras (AGREEING_CAMERAS_MAP) and the 3D
+    difference (DIFFERENCE_MAP), with the face areas {name: (L,) bool} outlined. The difference map shows each
+    texel's confidence-weighted mean over its DIFFERENCE_NEIGHBOURHOOD x DIFFERENCE_NEIGHBOURHOOD UV neighbourhood,
+    as the 2D sliding heatmap does: a single texel's triangulation is noisy."""
+    out_dir = Path(out_dir)
+    agreeing = 'Agreeing input cameras per texel (mean over pairs)'
+    uv_maps.write_uv_heatmaps(out_dir / AGREEING_CAMERAS_MAP, {agreeing: texels['agreeing_cameras']}, uv_mask,
+                              areas=areas, vmax={agreeing: max(n_cameras, 1)})
+    uv_maps.write_uv_heatmaps(
+        out_dir / DIFFERENCE_MAP,
+        {"3D difference, triangulated vs MATCH's motion (mm)": texels['difference_mm']}, uv_mask,
+        weight=texels['confidence'], neighbourhood=DIFFERENCE_NEIGHBOURHOOD, areas=areas)
