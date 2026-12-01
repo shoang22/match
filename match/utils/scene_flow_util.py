@@ -95,7 +95,7 @@ def _widest_ray_angle(points: Tensor, cameras: Cameras, mask: Tensor) -> Tensor:
 
 @torch.autocast('cuda', enabled=False)
 def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Cameras, flow: Tensor,
-                           visible: Tensor, *, min_inliers: int = 3, full_confidence_inliers: int = 6,
+                           visible: Tensor, *, inlier_threshold_px: float = 1.0, min_inliers: int = 3, full_confidence_inliers: int = 6,
                            residual_scale_px: float = 0.5, full_confidence_angle_deg: float = 30.0,
                            iterations: int = 3) -> SceneFlow:
     """Triangulates each position's 3D motion from frame t to t+1 out of each camera's 2D flow.
@@ -106,6 +106,8 @@ def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Camer
         flow: (V, 2, H, W) each camera's flow from frame t to t+1, in pixels.
         visible: (V, N) bool, whether each camera sees each position. Cameras that don't, and positions that
             project behind a camera or outside its image, are left out of that position's triangulation.
+        inlier_threshold_px: outlier rejection across cameras. The motion is solved from all cameras left in,
+            and the camera with the largest reprojection error is dropped while that error exceeds this.
         min_inliers: confidence is zero with fewer agreeing cameras than this.
         full_confidence_inliers, residual_scale_px, full_confidence_angle_deg: confidence is the product of
             min(1, (inliers - 2) / (full_confidence_inliers - 2)), exp(-(residual / residual_scale_px)^2 / 2)
@@ -125,7 +127,16 @@ def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Camer
     inliers = visible.to(points.device) & in_image
     targets = start.pixels + _sample(flow, start.pixels)
 
-    motion, residual = _solve_motion(points, next_cameras, targets, inliers.to(dtype), height, width, iterations)
+    # Each position drops at most one camera per pass and, once it drops none, keeps its solution, so V + 1
+    # passes always end on a solve from the final inliers.
+    for _ in range(inliers.shape[0] + 1):
+        motion, residual = _solve_motion(points, next_cameras, targets, inliers.to(dtype), height, width,
+                                         iterations)
+        worst_residual, worst_camera = torch.where(inliers, residual, torch.zeros_like(residual)).max(0)
+        drop = (worst_residual > inlier_threshold_px) & (inliers.sum(0) >= min_inliers)
+        if not drop.any():
+            break
+        inliers[worst_camera[drop], drop.nonzero()[:, 0]] = False
 
     count = inliers.sum(0)
     residual_px = ((residual ** 2 * inliers).sum(0) / count.clamp_min(1)).sqrt()

@@ -100,3 +100,17 @@ def test_recovers_a_known_3d_motion(capture):
     assert error_mm.max() < 0.01
     assert result.inliers.all()
     assert (result.confidence > 0.5).all()
+
+
+def test_ignores_one_deliberately_corrupted_camera(capture):
+    corrupted = 4
+    flow = capture.flow.clone()
+    flow[corrupted] += torch.tensor([6.0, -4.0])[:, None, None]  # a bad flow: off by 7 px everywhere
+
+    result = capture.triangulate(flow=flow)
+
+    error_mm = (result.motion - capture.true_motion).norm(dim=-1)
+    assert error_mm.max() < 0.01
+    assert not result.inliers[corrupted].any()
+    assert result.inliers[[v for v in range(V) if v != corrupted]].all()
+    assert (result.confidence > 0.5).all()
