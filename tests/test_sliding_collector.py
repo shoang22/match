@@ -403,3 +403,19 @@ def test_the_run_writes_a_uv_heatmap_of_each_texels_sliding_and_drift(tmp_path):
     assert (texels['uv_mask'] == UV_MASK.numpy()).all()
     assert np.allclose(texels['drift_mm'][0, 0], [20.0, 0.0]) and texels['drift_size_mm'][0] == 20.0
     assert texels['cameras'].tolist() == CAMERAS
+
+
+def test_the_heatmap_shows_the_credit_weighted_mean_over_each_texels_uv_neighbourhood():
+    from match.sequence_eval.uv_maps import uv_image
+
+    values = torch.tensor([1.0, 3.0, 0.0, 9.0, 100.0, 0.0, 0.0, 5.0], dtype=torch.float64)
+    weight = torch.tensor([1.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0], dtype=torch.float64)
+
+    image = uv_image(values, UV_MASK, weight=weight, neighbourhood=3)
+
+    # The cell (0, 2) (texel 1) sees texels 0, 1 (row 0) and 3, 4, 5 (row 1); texel 4's 100 has no weight.
+    assert math.isclose(image[0, 2], (1 * 1 + 3 * 3 + 9 * 1) / 5)
+    # The cell (3, 3) (texel 7) sees only itself: 5; cells without a texel stay empty.
+    assert math.isclose(image[3, 3], 5) and torch.isnan(image[~UV_MASK]).all()
+    # Texel 6's cell (2, 1) sees texels 2-5 and 6 with weight 1 (texel 3) only.
+    assert math.isclose(image[2, 1], 9)

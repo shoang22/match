@@ -23,6 +23,7 @@ from match.utils import metric_util
 
 TEXELS_FILE = 'sliding_texels.npz'
 HEATMAP_FILE = 'sliding_heatmap.png'
+RATIO_PANEL = 'Accumulated drift / random walk of the same steps\n(about 1: noise; up to sqrt(n_pairs): steady creep)'
 DRIFT_METRIC = ("Accumulated drift is our own metric, not one from the literature: per texel and held-out camera, the "
                 "sum over the clip's pairs of the texel's signed difference between MATCH's rendered motion and RAFT's "
                 "forward flow (mm), so steady creep smaller than per-pair noise adds up. drift_mm is the credit-weighted "
@@ -81,8 +82,10 @@ class SlidingDiagnostic:
       texel_drift(), with the UV grid's mask 'uv_mask') and their UV heatmap (HEATMAP_FILE).
     uv_mask: (uv_res, uv_res) bool, the texels' cells of the UV grid (MatchModel.uv_grid_mask[..., 0]); default: the
       model's (ctx.runner), when out_dir is set.
-    heatmap_min_weight: texels credited with less blending weight than this over the whole run (in pixels) are drawn
-      as no data in the heatmap.
+    heatmap_neighbourhood, heatmap_min_weight: the heatmap shows, at each texel, the credit-weighted mean over the
+      heatmap_neighbourhood x heatmap_neighbourhood texels around it in the UV grid (a held-out pixel covers several
+      texels of the 1024 x 1024 grid, so single texels are noisy and many get no credit), and no data where those
+      texels were credited with less blending weight than heatmap_min_weight over the whole run (in pixels).
 
     Accumulated drift (our own metric, not one from the literature; texel_drift()): per texel and camera, the sum
     over pairs of its credit-weighted signed difference between MATCH's motion and RAFT's flow, so steady creep
@@ -118,7 +121,8 @@ class SlidingDiagnostic:
 
     def __init__(self, areas: list[TexelRegion], opacity_min: float = metric_util.RELIABILITY['opacity_min'],
                  motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
-                 out_dir=None, uv_mask: torch.Tensor = None, heatmap_min_weight: float = 1.0):
+                 out_dir=None, uv_mask: torch.Tensor = None, heatmap_neighbourhood: int = 9,
+                 heatmap_min_weight: float = 1.0):
         self.areas = areas
         self.opacity_min = opacity_min
         self.motion = motion
@@ -126,6 +130,7 @@ class SlidingDiagnostic:
         self.flow_estimator = flow_estimator or raft_forward_flow
         self.out_dir = out_dir
         self.uv_mask = uv_mask
+        self.heatmap_neighbourhood = heatmap_neighbourhood
         self.heatmap_min_weight = heatmap_min_weight
         self.previous = None
         self.cameras = []
@@ -350,25 +355,22 @@ class SlidingDiagnostic:
         return TEXELS_FILE
 
     def _write_heatmap(self):
-        """The UV heatmap of each texel's sliding; texels credited with less than heatmap_min_weight (blending weight
-        summed over all pairs and cameras, in pixels) are left out as no data."""
+        """The UV heatmap of each texel's sliding and drift (see heatmap_neighbourhood)."""
         if self.out_dir is None:
             return None
         texels, drift = self.texel_sliding(), self.texel_drift()
-        shown = texels['weight'] >= self.heatmap_min_weight
-
-        def masked(values):
-            return torch.where(shown, values, math.nan)
-
-        panels = {"End-point error between MATCH's motion and RAFT, mm\n(credit-weighted mean over pairs)":
-                  masked(texels['epe_mm']),
-                  "RAFT's round-trip noise floor, mm": masked(texels['noise_floor_mm']),
+        panels = {"End-point error between MATCH's motion and RAFT, mm": texels['epe_mm'],
+                  "RAFT's round-trip noise floor, mm": texels['noise_floor_mm'],
                   'Accumulated drift (our own metric), mm\n|sum over pairs of the signed difference|':
-                  masked(drift['drift_size_mm']),
-                  'Accumulated drift / random walk of the same steps\n(about 1: noise; sqrt(n_pairs): steady creep)':
-                  masked(drift['drift_size_mm'] / drift['random_walk_mm'])}
-        write_uv_heatmaps(Path(self.out_dir) / HEATMAP_FILE, panels, self.uv_mask,
-                          areas={a.name: a.texels for a in self.areas})
+                  drift['drift_size_mm'],
+                  RATIO_PANEL: drift['drift_size_mm'] / drift['random_walk_mm']}
+        n = self.heatmap_neighbourhood
+        write_uv_heatmaps(Path(self.out_dir) / HEATMAP_FILE, panels, self.uv_mask, weight=texels['weight'],
+                          neighbourhood=n, min_weight=self.heatmap_min_weight,
+                          areas={a.name: a.texels for a in self.areas},
+                          vmax={RATIO_PANEL: math.sqrt(max(len(self.per_pair), 1))},
+                          title=f'Sliding per texel over {len(self.per_pair)} pairs, cameras {", ".join(self.cameras)}: '
+                                f'credit-weighted mean over {n} x {n} texels')
         return HEATMAP_FILE
 
     def finish(self):
