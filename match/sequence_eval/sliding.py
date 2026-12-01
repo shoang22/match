@@ -52,6 +52,8 @@ class SlidingDiagnostic:
         is about sqrt(2) times one flow's error, and an error both directions share (e.g. both too short) doesn't
         show. The forward-backward test of the reliability mask caps it (at about 0.7 px for small motion), so
         'noise_floor_unchecked_*' also gives it on the pixels that pass every other part of the mask.
+        It is a lower bound: on TCE049's skin it is 0.11 px, while the RAFT accuracy check (flow_check.py) measured
+        RAFT's error on MATCH's rendered video of the same segment at 0.75 px.
     Scored pixels pass metric_util.flow_reliability_mask: RAFT's forward-backward test, not on a motion boundary of
     RAFT's forward flow, foreground in the real mask at t-1 and landing on foreground at t, and MATCH's rendered
     opacity above opacity_min. A pixel belongs to a face area when most of its blending weight is on the area's
