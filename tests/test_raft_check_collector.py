@@ -237,6 +237,30 @@ def test_skipping_frames_scores_pairs_two_and_three_frames_apart_at_lower_frame_
     assert math.isclose(check['gate']['median_mm'], 10.0, rel_tol=1e-5)  # the gate is at the segment's frame rate
 
 
+def test_errors_are_broken_down_by_the_size_of_the_true_motion_pooled_over_pairs():
+    # Camera 0's texels move 0.5 px, camera 1's move 5 px. RAFT is 0.1 px off on camera 0 in both pairs, and on
+    # camera 1 2 px off in the first pair and 4 px off in the second.
+    flow = torch.zeros(len(CAMERAS), 2, H, W)
+    flow[0, 0], flow[1, 1] = 0.5, 5.0
+    key = answer_key(flow=flow, depth_mm=720.0)  # 1 px is 10 mm
+    flows = iter([flow + torch.tensor([[0.1, 0.0], [2.0, 0.0]])[:, :, None, None],
+                  flow + torch.tensor([[0.1, 0.0], [4.0, 0.0]])[:, :, None, None]])
+
+    check = collect(key, None, flow_estimator=lambda first, second: next(flows))['raft_check']
+
+    bins = check['steps']['1']['motion_size'][MASK]['skin']
+    assert [(b['min_px'], b['max_px']) for b in bins] == [(0, 1), (1, 2), (2, 4), (4, 8), (8, 16), (16, None)]
+    slow, fast = bins[0], bins[3]
+    assert slow['n_pixels'] == slow['n_opaque'] == 2 * H * W
+    assert math.isclose(slow['median_px'], 0.1, rel_tol=1e-3)
+    assert fast['n_pixels'] == fast['n_opaque'] == 2 * H * W
+    assert math.isclose(fast['median_px'], 3.0, rel_tol=1e-3)  # half the pixels at 2 px, half at 4 px
+    assert math.isclose(fast['median_mm'], 30.0, rel_tol=1e-3)
+    for empty in bins[1:3] + bins[4:]:
+        assert empty['n_pixels'] == empty['n_opaque'] == 0 and math.isnan(empty['median_px'])
+    assert check['steps']['1']['motion_size'][MASK]['eyes'][0]['n_pixels'] == 0
+
+
 def test_a_single_frame_has_no_pairs_and_does_not_pass():
     key = answer_key()
 
