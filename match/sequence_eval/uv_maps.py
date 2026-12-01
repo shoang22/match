@@ -63,10 +63,10 @@ def write_uv_heatmaps(path, panels: dict, uv_mask: torch.Tensor, weight: torch.T
     outlines = {name: uv_image(texels.float(), uv_mask).nan_to_num(0.0).numpy() for name, texels in
                 (areas or {}).items()}
     styles = ['solid', 'dashed', 'dotted', 'dashdot']
-    for ax, (title, values) in zip(axes.flat, panels.items()):
+    for ax, (panel, values) in zip(axes.flat, panels.items()):
         image = uv_image(values, uv_mask, weight, neighbourhood, min_weight).numpy()
         finite = image[np.isfinite(image)]
-        top = (vmax or {}).get(title) or (float(np.quantile(finite, quantile)) if finite.size else 1.0)
+        top = (vmax or {}).get(panel) or (float(np.quantile(finite, quantile)) if finite.size else 1.0)
         shown = ax.imshow(image, cmap=cmap, vmin=0.0, vmax=top if top > 0 else 1.0, interpolation='nearest')
         figure.colorbar(shown, ax=ax, fraction=0.046, pad=0.02, extend='max')
         handles = []
@@ -75,7 +75,7 @@ def write_uv_heatmaps(path, panels: dict, uv_mask: torch.Tensor, weight: torch.T
             handles.append(matplotlib.lines.Line2D([], [], color=OUTLINE, linewidth=0.8, linestyle=style, label=name))
         if handles:
             ax.legend(handles=handles, loc='lower left', fontsize='small', framealpha=0.8)
-        ax.set_title(title, fontsize='medium')
+        ax.set_title(panel, fontsize='medium')
         ax.set_xticks([])
         ax.set_yticks([])
     for ax in list(axes.flat)[n:]:
