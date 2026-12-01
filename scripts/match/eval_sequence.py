@@ -14,7 +14,8 @@ Configs and run command: configs/match/eval_sequence_*.gin.
 Extension points (one place each):
 - how each frame's Gaussian texture is predicted: `build_predictor` (predictors in match/sequence_eval/predictors.py)
 - grid panels: `build_panels` (panel classes in match/sequence_eval/panels.py)
-- metrics: `build_metric_collectors` (collectors in match/sequence_eval/metrics.py)
+- metrics: `build_metric_collectors` (collectors in match/sequence_eval/metrics.py, and the RAFT accuracy check
+  in match/sequence_eval/flow_check.py)
 - outputs: `write_outputs` (helpers in match/sequence_eval/outputs.py)
 """
 import os
@@ -31,6 +32,7 @@ import tqdm
 from match import data
 from match.options import Options
 from match.runner import MatchRunner
+from match.sequence_eval import flow_check
 from match.sequence_eval import metrics as seq_metrics
 from match.sequence_eval import outputs as seq_outputs
 from match.sequence_eval import panels as seq_panels
@@ -99,17 +101,33 @@ def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
     return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model))
 
 
+@gin.configurable(denylist=['plan', 'jitter_region', 'correspondence', 'areas'])
 def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
-                            correspondence: seq_metrics.MetricCollector = None) -> list[seq_metrics.MetricCollector]:
+                            correspondence: seq_metrics.MetricCollector = None,
+                            areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False
+                            ) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
     jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
-    (`correspondence_collector`), left out if None."""
+    (`correspondence_collector`), left out if None. areas: the face areas (`face_areas`).
+
+    raft_check: also run the RAFT accuracy check (match/sequence_eval/flow_check.py, metrics.json's 'raft_check'
+      section) on the 'skin' face area, from the held-out cameras. Off by default: it adds a motion render per frame
+      and RAFT-large on the CPU per pair and held-out camera.
+    """
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
     # RAFT for the temporal metrics runs on the CPU (~2.5 s per pair): the model still holds the GPU.
     collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
-    return collectors + ([correspondence] if correspondence is not None else [])
+    if correspondence is not None:
+        collectors.append(correspondence)
+    if raft_check:
+        if not plan.heldout_camera_ids:
+            raise ValueError('The RAFT accuracy check scores the rendered video of the held-out cameras; this run has '
+                             'no held-out cameras')
+        (skin,) = [area for area in areas or [] if area.name == 'skin']
+        collectors.append(flow_check.RaftAccuracyCheck(skin))
+    return collectors
 
 
 def load_sequence(opt, heldout_camera_ids, fixed_view_input_camera=None):
@@ -253,7 +271,8 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
 
     panels = build_panels(plan, opt)
     model = runner.get_unwrapped_model()
-    collectors = build_metric_collectors(plan, jitter_region(model), correspondence_collector(capture, model))
+    collectors = build_metric_collectors(plan, jitter_region(model), correspondence_collector(capture, model),
+                                         areas=face_areas(model))
     video = seq_outputs.GridVideoWriter(out_dir, n_frames=plan.n_output_frames, fps=fps)
     preview = seq_outputs.GridVideoWriter(out_dir, n_frames=len(sequence), fps=preview_fps,
                                           name=seq_outputs.PREVIEW_VIDEO)

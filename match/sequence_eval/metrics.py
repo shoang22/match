@@ -2,8 +2,8 @@
 
 A collector sees every source frame (`add_frame(ctx)`, in frame order) and returns its sections of the
 metrics JSON from `finish()`, as a dict of top-level keys. Sections of different collectors must not
-share keys. To add metrics, write a collector here and add it to `build_metric_collectors` in
-scripts/match/eval_sequence.py.
+share keys. To add metrics, write a collector here (or in its own module, like the RAFT accuracy check in
+flow_check.py) and add it to `build_metric_collectors` in scripts/match/eval_sequence.py.
 """
 import math
 from typing import Callable, NamedTuple, Protocol
