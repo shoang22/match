@@ -101,19 +101,21 @@ def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
     return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model))
 
 
-@gin.configurable(denylist=['plan', 'jitter_region', 'correspondence', 'areas'])
+@gin.configurable(denylist=['plan', 'jitter_region', 'correspondence', 'areas', 'capture_fps'])
 def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
                             correspondence: seq_metrics.MetricCollector = None,
-                            areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False
-                            ) -> list[seq_metrics.MetricCollector]:
+                            areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False,
+                            capture_fps: int = 90) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
     jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
-    (`correspondence_collector`), left out if None. areas: the face areas (`face_areas`).
+    (`correspondence_collector`), left out if None. areas: the face areas (`face_areas`). capture_fps: frame IDs
+    per second (eval_sequence's).
 
     raft_check: also run the RAFT accuracy check (match/sequence_eval/flow_check.py, metrics.json's 'raft_check'
-      section) on the 'skin' face area, from the held-out cameras. Off by default: it adds a motion render per frame
-      and RAFT-large on the CPU per pair and held-out camera.
+      section) on every face area, from the held-out cameras, at frame steps 1, 2 and 3; it passes or fails on the
+      'skin' area at step 1. Off by default: per frame and frame step it adds a motion render and RAFT-large on the
+      CPU per held-out camera.
     """
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
@@ -125,8 +127,7 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
         if not plan.heldout_camera_ids:
             raise ValueError('The RAFT accuracy check scores the rendered video of the held-out cameras; this run has '
                              'no held-out cameras')
-        (skin,) = [area for area in areas or [] if area.name == 'skin']
-        collectors.append(flow_check.RaftAccuracyCheck(skin))
+        collectors.append(flow_check.RaftAccuracyCheck(areas or [], gate_area='skin', capture_fps=capture_fps))
     return collectors
 
 
@@ -272,7 +273,7 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
     panels = build_panels(plan, opt)
     model = runner.get_unwrapped_model()
     collectors = build_metric_collectors(plan, jitter_region(model), correspondence_collector(capture, model),
-                                         areas=face_areas(model))
+                                         areas=face_areas(model), capture_fps=capture_fps)
     video = seq_outputs.GridVideoWriter(out_dir, n_frames=plan.n_output_frames, fps=fps)
     preview = seq_outputs.GridVideoWriter(out_dir, n_frames=len(sequence), fps=preview_fps,
                                           name=seq_outputs.PREVIEW_VIDEO)
