@@ -62,10 +62,20 @@ def contexts(frames=FRAMES):
     return out
 
 
-def collect(key, estimated_flow, frames=FRAMES, **kwargs):
-    """Runs the collector with the answer key `key` and the flow `estimated_flow` (V, 2, H, W) for every pair."""
+def backward(key):
+    """The answer key from the later frame back to the earlier one: the motion reversed, nothing hidden."""
+    return key._replace(flow=-key.flow)
+
+
+def collect(key, estimated_flow, frames=FRAMES, backward_key=None, **kwargs):
+    """Runs the collector with the answer key `key` and the flow `estimated_flow` (V, 2, H, W) for every pair.
+
+    backward_key: the key from the later frame back to the earlier one; default: `backward(key)`.
+    """
     def fake_answer_key(earlier, later, regions):
         assert regions.shape == (len(AREAS), AREAS[0].texels.numel())
+        if int(earlier.frame_id) > int(later.frame_id):
+            return backward(key) if backward_key is None else backward_key
         return key
 
     def fake_flow_estimator(first, second):
@@ -153,10 +163,49 @@ def test_pixels_near_a_motion_edge_are_not_scored():
 
     check = collect(key, blurred)['raft_check']
 
-    skin = scores(check, FRAMES[1])
-    assert skin['median_px'] == 0 and skin['median_mm'] == 0
-    assert 0 < skin['n_pixels'] < len(CAMERAS) * H * (W - 4)
-    assert check['masks'][MASK]['motion_edge_radius_px'] >= 2
+    for mask in ['motion_edges', 'exact_key']:
+        skin = scores(check, FRAMES[1], mask=mask)
+        assert skin['median_px'] == 0 and skin['median_mm'] == 0
+        assert 0 < skin['n_pixels'] < len(CAMERAS) * H * (W - 4)
+        assert check['masks'][mask]['motion_edge_radius_px'] >= 2
+
+
+def test_the_exact_key_mask_leaves_out_texels_hidden_or_out_of_view_in_the_later_frame():
+    # Everything moves 2 px right, but in the later frame columns 20-29 show another surface, which came from
+    # 5 px further left: the texels of earlier columns 18-27 are hidden there. Those of columns 46 and 47 leave the
+    # image. RAFT is 20 px off on all of them.
+    flow = torch.zeros(len(CAMERAS), 2, H, W)
+    flow[:, 0] = 2.0
+    key = answer_key(flow=flow)
+    reverse = backward(key)
+    reverse.flow[:, 0, :, 20:30] = -5.0
+    hidden = torch.zeros(W, dtype=torch.bool)
+    hidden[18:28] = hidden[46:] = True
+    estimated = flow.clone()
+    estimated[:, 0, :, hidden] += 20.0
+
+    check = collect(key, estimated, backward_key=reverse)['raft_check']
+
+    exact = scores(check, FRAMES[1], mask='exact_key')
+    assert exact['median_px'] == 0
+    assert exact['n_pixels'] == len(CAMERAS) * H * (W - 12)
+    assert scores(check, FRAMES[1], mask='near_opaque')['n_pixels'] == len(CAMERAS) * H * W
+    assert check['gate']['mask'] == 'exact_key' and check['gate']['median_px'] == 0
+
+
+def test_the_exact_key_mask_keeps_smoothly_deforming_skin_that_ruders_test_flags():
+    # Skin stretching and compressing in bands 8 px wide: the flow rises and falls by 0.15 px per pixel between
+    # -0.6 and 0.6 px. Ruder's test flags a gradient above about 0.1 px per px at that motion; there is no jump.
+    x = torch.arange(W, dtype=torch.float32)
+    u = 0.6 - 0.15 * (((x + 4) % 16) - 8).abs()  # 0 at both sides of the image: no texel leaves it
+    flow = torch.zeros(len(CAMERAS), 2, H, W)
+    flow[:, 0] = u
+    key = answer_key(flow=flow)
+
+    check = collect(key, flow.clone())['raft_check']
+
+    assert scores(check, FRAMES[1], mask='motion_edges')['n_pixels'] == 0
+    assert scores(check, FRAMES[1], mask='exact_key')['n_pixels'] == len(CAMERAS) * H * W
 
 
 def test_each_face_area_is_scored_on_its_own_pixels():
@@ -212,6 +261,8 @@ def test_skipping_frames_scores_pairs_two_and_three_frames_apart_at_lower_frame_
     pairs_scored = []
 
     def fake_answer_key(earlier, later, regions):
+        if int(earlier.frame_id) > int(later.frame_id):
+            return backward(key)
         pairs_scored.append((earlier.frame_id, later.frame_id))
         return key
 

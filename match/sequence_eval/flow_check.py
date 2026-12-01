@@ -87,11 +87,23 @@ def raft_forward_flow(first, second, size='large', batch_size=8, device='cpu'):
     return metric_util.raft_pair_flow(first.to(device), second.to(device), size, batch_size).cpu()
 
 
+def _grow(mask, radius):
+    """(V, 1, H, W) bool: pixels within `radius` px (Chebyshev) of a True pixel of mask."""
+    return tF.max_pool2d(mask.float(), 2 * radius + 1, stride=1, padding=radius) > 0
+
+
 def motion_edges(flow, radius):
-    """(V, 1, H, W) bool: pixels within `radius` px (Chebyshev) of a motion boundary of flow (V, 2, H, W)."""
-    edges = metric_util._motion_boundary(flow).float()
+    """(V, 1, H, W) bool: pixels within `radius` px of a motion boundary of flow (V, 2, H, W) by Ruder et al.'s test."""
     # The boundary test flags only the pixel before a jump; grow it to both sides.
-    return tF.max_pool2d(edges, 2 * radius + 1, stride=1, padding=radius) > 0
+    return _grow(metric_util._motion_boundary(flow), radius)
+
+
+def flow_jumps(flow, jump_px, radius):
+    """(V, 1, H, W) bool: pixels within `radius` px of a jump of flow (V, 2, H, W): the flow differs from its right or
+    lower neighbour's by more than jump_px (the norm of the forward differences, as in Ruder et al.'s test)."""
+    dx = torch.diff(flow, dim=-1, append=flow[..., -1:])
+    dy = torch.diff(flow, dim=-2, append=flow[..., -1:, :])
+    return _grow((dx.pow(2) + dy.pow(2)).sum(1, keepdim=True) > jump_px ** 2, radius)
 
 
 def _median(x):
@@ -119,19 +131,30 @@ class RaftAccuracyCheck:
     For each pair (t - s, t), each frame step s in frame_steps, and each held-out camera, RAFT's forward flow on
     MATCH's rendered video (white background) is compared with the answer key. Skipping frames this way shows RAFT
     at lower frame rates (7.5, 3.75 and 2.5 fps for steps 1, 2, 3 of a 7.5 fps segment). A pixel is scored where the
-    answer key is unambiguous, by each of the masks:
-      - near-opaque: rendered opacity above opacity_min, so texels don't blend with the background;
-      - 'motion_edges': more than motion_edge_radius px from a motion boundary of the answer key
-        (metric_util._motion_boundary, Ruder et al.'s test), where texels at different depths blend and RAFT blurs
-        the jump;
-    and it belongs to a face area when most of its blending weight is on the area's texels. Per pixel, the
+    answer key is unambiguous, by each of the masks, all of which keep only near-opaque pixels (rendered opacity
+    above opacity_min, so texels don't blend with the background):
+      - 'near_opaque': nothing more;
+      - 'motion_edges': more than motion_edge_radius px from a motion boundary of the answer key by Ruder et al.'s
+        test (metric_util._motion_boundary), the test the sliding diagnostic uses on RAFT's own flow; it is tuned
+        for noisy estimated flow, and on MATCH's renders it flags most skin with sub-pixel motion (see below);
+      - 'exact_key' (the gate's): the texel is visible in the later frame, i.e. the exact forward and backward keys
+        pass the forward-backward test (metric_util._consistent, Sundaram et al.; it also fails texels that leave the
+        image), and it is more than motion_edge_radius px from a jump of the answer key larger than jump_px per px,
+        where texels at different depths blend and RAFT blurs the jump.
+    A pixel belongs to a face area when most of its blending weight is on the area's texels. Per pixel, the
     end-point error |flow - answer| in px is converted to mm with the rendered depth z: px * z / fx.
+
+    Why the gate does not use Ruder's test: the answer key is exact, but MATCH's neighbouring texels don't move
+    exactly alike, so on TCE049's skin it varies by about 0.1 px from pixel to pixel (median). Ruder's test flags a
+    flow gradient above sqrt(0.01 |flow|^2 + 0.002) px per px, 0.045 at rest, so it flags almost every pixel with
+    sub-pixel motion and keeps mostly the fast-moving ones: about a fifth of the skin, not chosen for being
+    unambiguous. A real motion edge in the exact key is a jump far above that pixel-to-pixel variation.
 
     areas: the face areas (TexelRegion), rendered as one channel each in the answer key's render.
     gate_area: the area whose median at frame step 1 decides pass or fail.
     capture_fps: frame IDs per second, to give each frame step's frame rate.
     answer_key: (earlier, later: MotionFrame, regions (R, L) bool) -> AnswerKey; default: render_answer_key with
-      the model's renderer (ctx.runner).
+      the model's renderer (ctx.runner). Called for each pair both ways round: the backward key gives visibility.
     flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default: RAFT-large on the CPU.
 
     JSON section 'raft_check':
@@ -153,11 +176,12 @@ class RaftAccuracyCheck:
       'pass': whether the gate's median_mm <= threshold_mm (False without any scored pair)
     """
 
-    GATE_MASK = 'motion_edges'
+    GATE_MASK = 'exact_key'
 
     def __init__(self, areas: list[TexelRegion], gate_area: str = 'skin', frame_steps=(1, 2, 3),
                  capture_fps: float = 90, threshold_mm: float = 1.0, opacity_min: float = 0.99,
-                 motion_edge_radius: int = 2, answer_key: Callable = None, flow_estimator: Callable = None):
+                 motion_edge_radius: int = 2, jump_px: float = 1.0, answer_key: Callable = None,
+                 flow_estimator: Callable = None):
         if gate_area not in [a.name for a in areas]:
             raise ValueError(f'The gate area {gate_area!r} is not one of the areas {[a.name for a in areas]}')
         if 1 not in frame_steps:
@@ -169,6 +193,7 @@ class RaftAccuracyCheck:
         self.threshold_mm = threshold_mm
         self.opacity_min = opacity_min
         self.motion_edge_radius = motion_edge_radius
+        self.jump_px = jump_px
         self.answer_key = answer_key
         self.flow_estimator = flow_estimator or raft_forward_flow
         self.window = []  # the last max(frame_steps) frames
@@ -182,7 +207,10 @@ class RaftAccuracyCheck:
     @property
     def masks(self):
         common = {'opacity_min': self.opacity_min, 'region_weight_min': REGION_WEIGHT_MIN}
-        return {'motion_edges': {'motion_edge_radius_px': self.motion_edge_radius, **common}}
+        return {'near_opaque': common,
+                'motion_edges': {'motion_edge_radius_px': self.motion_edge_radius, **common},
+                'exact_key': {'motion_edge_radius_px': self.motion_edge_radius, 'jump_px_per_px': self.jump_px,
+                              'visible_in_later_frame': 'forward-backward test of the exact keys', **common}}
 
     def add_frame(self, ctx):
         if self.answer_key is None:
@@ -196,13 +224,19 @@ class RaftAccuracyCheck:
         self.window = (self.window + [current])[-max(self.frame_steps):]
 
     def _score_pair(self, earlier, later, step):
-        key = self.answer_key(earlier, later, torch.stack([a.texels.cpu() for a in self.areas]))
+        regions = torch.stack([a.texels.cpu() for a in self.areas])
+        key = self.answer_key(earlier, later, regions)
+        backward = self.answer_key(later, earlier, regions)
         flow = self.flow_estimator(earlier.images, later.images)
         error_px = (flow - key.flow).norm(dim=1, keepdim=True)  # (V, 1, H, W)
         fx_px = earlier.fxfycxcy[:, 0] * earlier.width
         error_mm = error_px * key.depth_mm / fx_px[:, None, None, None]
         opaque = key.alpha > self.opacity_min
-        masks = {'motion_edges': opaque & ~motion_edges(key.flow, self.motion_edge_radius)}
+        # The forward-backward test runs on the later frame's grid; with the keys swapped it runs on the earlier's.
+        visible = metric_util._consistent(backward.flow, key.flow)
+        masks = {'near_opaque': opaque,
+                 'motion_edges': opaque & ~motion_edges(key.flow, self.motion_edge_radius),
+                 'exact_key': opaque & visible & ~flow_jumps(key.flow, self.jump_px, self.motion_edge_radius)}
         in_area = {a.name: key.regions[:, i:i + 1] >= REGION_WEIGHT_MIN for i, a in enumerate(self.areas)}
         motion_bin = torch.bucketize(key.flow.norm(dim=1, keepdim=True),
                                      torch.tensor(MOTION_BIN_EDGES_PX[1:], dtype=key.flow.dtype), right=True)
