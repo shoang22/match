@@ -28,3 +28,11 @@ _Avoid_: following, swimming
 **Correspondence error**:
 The distance between a texel's predicted position and the registered-mesh position of the spot it is assigned to, at one frame.
 _Avoid_: identity error
+
+## Optical flow
+
+**Reliability mask**:
+The pixels where estimated optical flow is trusted enough to score or train against: they pass the forward-backward test, are not on a motion boundary, are foreground in both frames and, when a render is involved, near-opaque. One function (`metric_util.flow_reliability_mask`) serves the sliding diagnostic, the rendered-flow loss and the flow precompute.
+
+**Noise floor**:
+RAFT's own error on real footage, estimated from the forward-backward round trip: how far a pixel ends up from itself after following the forward flow and then the backward flow. An end-point error near it is flow noise, not sliding.
