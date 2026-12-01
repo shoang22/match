@@ -15,8 +15,8 @@ from typing import Callable
 import numpy as np
 import torch
 
-from match.sequence_eval.flow_check import (LIPS, REGION_WEIGHT_MIN, MotionFrame, _median, raft_forward_flow,
-                                            render_answer_key)
+from match.sequence_eval.flow_check import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, _median,
+                                            raft_forward_flow, render_answer_key)
 from match.sequence_eval.metrics import TexelRegion, summarize
 from match.utils import metric_util
 
@@ -115,6 +115,8 @@ class SlidingDiagnostic:
         # per texel and camera, over all pairs: the sum of signed differences (mm, x and y), of their squared sizes,
         # the credited weight and the number of pairs credited (see texel_drift())
         self.drift_sums = self.drift_squares = self.drift_weight = self.drift_pairs = None
+        # area -> the scored pixels' (motion bin, *PIXEL_SCORES[:4]) per pair, for the motion-size breakdown
+        self.pooled = {}
 
     def add_frame(self, ctx):
         if self.motion is None or self.credit is None:
@@ -160,9 +162,15 @@ class SlidingDiagnostic:
         credited = credited[:, :3]
         self.texel_sums = credited if self.texel_sums is None else self.texel_sums + credited
 
+        motion_bin = torch.bucketize(forward.norm(dim=1, keepdim=True),
+                                     torch.tensor(MOTION_BIN_EDGES_PX[1:], dtype=forward.dtype), right=True)
         areas = {}
         for i, area in enumerate(self.areas):
             pixels = motion.regions[:, i:i + 1] >= REGION_WEIGHT_MIN
+            # float16 keeps the pooled scores of a 40-frame run in a few hundred MB
+            self.pooled.setdefault(area.name, []).append(
+                (motion_bin[scored & pixels].to(torch.int8),
+                 *(pixel_scores[name][scored & pixels].half() for name in self.PIXEL_SCORES[:4])))
             scores = {name: _median(values[scored & pixels]) for name, values in pixel_scores.items()}
             scores['noise_floor_unchecked_px'] = _median(noise_px[unchecked & pixels])
             scores['noise_floor_unchecked_mm'] = _median(pixel_scores['noise_floor_mm'][unchecked & pixels])
@@ -276,6 +284,20 @@ class SlidingDiagnostic:
             summary[area.name] = entry
         return summary
 
+    def _motion_size(self):
+        edges = list(MOTION_BIN_EDGES_PX) + [None]
+        areas = {}
+        for area in self.areas:
+            pooled = self.pooled.get(area.name, [])
+            bins, *scores = ((torch.cat(column) for column in zip(*pooled)) if pooled else (torch.zeros(0),) * 5)
+            areas[area.name] = [
+                {'min_px': edges[b], 'max_px': edges[b + 1],
+                 **{name: _median(values[bins == b]) for name, values in zip(self.PIXEL_SCORES[:4], scores)},
+                 'n_pixels': int((bins == b).sum())}
+                for b in range(len(edges) - 1)]
+        return {'binned_by': "the size of RAFT's forward flow at the pixel, px (the motion the camera saw)",
+                'areas': areas}
+
     def _drift_summary(self):
         drift = self.texel_drift()
         weight = drift['weight'].sum(1)
@@ -307,5 +329,6 @@ class SlidingDiagnostic:
             'mask': {**metric_util.RELIABILITY, 'opacity_min': self.opacity_min,
                      'region_weight_min': REGION_WEIGHT_MIN},
             'per_pair': self.per_pair, 'summary': self._summary(), 'drift': self._drift_summary(),
+            'motion_size': self._motion_size(),
             'texels_file': self._write_texels(),
         }}

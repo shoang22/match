@@ -347,3 +347,30 @@ def test_offsets_that_change_sign_between_pairs_cancel_in_the_drift_but_not_in_t
     assert math.isclose(collector.texel_sliding()['epe_mm'][0], 10.0)
     # Two steps of 10 mm in opposite directions: a random walk of those steps would be sqrt(2) * 10 mm from the start.
     assert math.isclose(drift['random_walk_mm'][0], math.sqrt(2) * 10.0)
+
+
+def test_sliding_is_broken_down_by_the_size_of_the_motion_raft_sees():
+    # Camera 0 sees the face move 0.5 px, camera 1 sees it move 3 px. MATCH is 1 px off in camera 0 and 2 px off in
+    # camera 1, and RAFT's round trip misses by 0.1 px and 0.2 px (1 px is 20 mm). Two pairs.
+    forward = constant_flow(0.5, 0.0)
+    forward[1, 0] = 3.0
+    backward = -forward
+    backward[0, 1], backward[1, 1] = 0.1, 0.2
+    match_flow = forward.clone()
+    match_flow[0, 0] += 1.0
+    match_flow[1, 0] += 2.0
+
+    _, sections = collect(match_flow=match_flow, forward=forward, backward=backward)
+
+    breakdown = sections['sliding']['motion_size']
+    skin = breakdown['areas']['skin']
+    assert [(b['min_px'], b['max_px']) for b in skin] == [(0, 1), (1, 2), (2, 4), (4, 8), (8, 16), (16, None)]
+    small, _, large = skin[:3]
+    assert math.isclose(small['epe_px'], 1.0) and math.isclose(small['epe_mm'], 20.0)
+    assert math.isclose(small['noise_floor_px'], 0.1, rel_tol=1e-3)
+    assert math.isclose(large['epe_px'], 2.0) and math.isclose(large['noise_floor_mm'], 4.0, rel_tol=1e-3)
+    # Skin is columns 0-11 of each camera, two pairs; camera 1's 3 px motion takes columns 21-23 out of the image,
+    # which is not skin.
+    assert small['n_pixels'] == large['n_pixels'] == 2 * H * 12
+    assert all(b['n_pixels'] == 0 and math.isnan(b['epe_px']) for b in skin[3:] + [skin[1]])
+    assert 'forward flow' in breakdown['binned_by']
