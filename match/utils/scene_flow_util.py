@@ -13,6 +13,10 @@ Conventions, those of MATCH's clip batch:
     Flow: (V, 2, H, W) in pixels, channels (dx, dy), from frame t to frame t+1 on frame t's pixel grid, i.e.
         `metric_util.raft_flow`'s forward flow. Index [:, j, i] is the pixel whose centre is (i + 0.5, j + 0.5).
     Positions and motion are in world units (metres in MATCH); nothing here depends on the unit.
+
+Positions are independent, so callers can split them into chunks freely. All of them go through in one call:
+computed in float32 (also under autocast), 1M positions with 12 cameras take about 1 s and 3.2 GB peak on an
+RTX 4090, or 2 s on the CPU.
 """
 from typing import NamedTuple
 
