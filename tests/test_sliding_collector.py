@@ -187,3 +187,59 @@ def test_pixels_the_reliability_mask_excludes_are_not_scored_or_credited_to_texe
     if set(range(6, 12)) <= set(excluded):  # texels 1 and 5 draw only columns 6-11: they get no credit
         assert texels['weight'][1] == texels['weight'][5] == 0
         assert math.isnan(texels['epe_mm'][1])
+
+
+def test_per_texel_sliding_and_per_area_averages_match_a_hand_computation():
+    # MATCH's motion is off by a different amount on each block of each camera (px, along x; 1 px is 20 mm).
+    errors_px = {(0, 0): 1.0, (0, 1): 2.0, (0, 2): 0.5, (1, 0): 3.0}  # (camera, block); the other blocks: 0
+    match_flow = constant_flow(*RAFT_FLOW)
+    for (v, block), error in errors_px.items():
+        match_flow[v, 0, :, 6 * block:6 * (block + 1)] += error
+    # Camera 0's second block is drawn 3/4 by texel 1 (skin) and 1/4 by texel 2 (eyes).
+    weights = block_weights()
+    weights[0, :, 6:12, 1], weights[0, :, 6:12, 2] = 0.75, 0.25
+
+    collector, sections = collect(match_flow=match_flow, weights=weights, frames=FRAMES[:2])
+
+    texels = collector.texel_sliding()
+    # texel 2: 6 columns of its own block at 10 mm, and a quarter of 6 columns at 40 mm: (60 + 60) / 7.5 = 16 mm
+    expected_mm = {0: 20.0, 1: 40.0, 2: 16.0, 3: 0.0, 4: 60.0, 5: 0.0, 6: 0.0, 7: 0.0}
+    for texel, mm in expected_mm.items():
+        assert math.isclose(texels['epe_mm'][texel], mm, abs_tol=1e-9)
+    assert math.isclose(texels['weight'][2], H * 7.5)
+    sliding = sections['sliding']
+    # Skin, credit-weighted: (6*20 + 4.5*40 + 6*60 + 6*0) / (6 + 4.5 + 6 + 6) = 660 / 22.5 mm.
+    # Eyes: texel 2's 120 mm over 7.5, texel 6's 0 over 6: 120 / 13.5 mm.
+    for area, mm in [('skin', 660 / 22.5), ('eyes', 120 / 13.5), ('mouth', 0.0), ('ears', 0.0)]:
+        assert math.isclose(area_scores(sliding, FRAMES[1], area)['texel_epe_mm'], mm, rel_tol=1e-6)
+        assert math.isclose(sliding['summary'][area]['texel_epe_mm'], mm, rel_tol=1e-6)
+    # Per pixel, skin is camera 0's blocks 0 and 1 and camera 1's blocks 0 and 1: 6 columns each at 1, 2, 3 and 0 px.
+    skin = area_scores(sliding, FRAMES[1])
+    assert math.isclose(skin['epe_px'], 1.5) and math.isclose(skin['epe_mm'], 30.0)
+    assert sliding['summary']['skin']['n_texels_scored'] == 4
+    assert sliding['areas'] == {'skin': 4, 'eyes': 2, 'mouth': 1, 'ears': 1}
+
+
+def test_the_noise_floor_is_rafts_round_trip_error_next_to_the_end_point_error():
+    # Coming back, RAFT lands 0.3 px below where it started in camera 0 and 2 px below in camera 1, which fails the
+    # forward-backward test. MATCH is 1 px off everywhere (1 px is 20 mm).
+    backward = -constant_flow(*RAFT_FLOW)
+    backward[0, 1], backward[1, 1] = 0.3, 2.0
+    match_flow = constant_flow(*RAFT_FLOW) + torch.tensor([0.6, 0.8])[None, :, None, None]
+
+    _, sections = collect(match_flow=match_flow, backward=backward)
+
+    sliding = sections['sliding']
+    for frame in FRAMES[1:]:
+        skin = area_scores(sliding, frame)
+        assert skin['n_pixels'] == H * 12  # camera 0's columns 0-11 only
+        assert math.isclose(skin['noise_floor_px'], 0.3, rel_tol=1e-5)
+        assert math.isclose(skin['noise_floor_mm'], 6.0, rel_tol=1e-5)
+        assert math.isclose(skin['epe_mm'], 20.0, rel_tol=1e-5)
+        assert math.isclose(skin['texel_noise_floor_mm'], 6.0, rel_tol=1e-5)
+        # Without the forward-backward test both cameras count, half at 0.3 px and half at 2 px.
+        assert math.isclose(skin['noise_floor_unchecked_px'], 1.15, rel_tol=1e-5)
+    summary = sliding['summary']['skin']
+    assert math.isclose(summary['noise_floor_mm'], 6.0, rel_tol=1e-5)
+    assert math.isclose(summary['epe_over_noise_floor'], 20.0 / 6.0, rel_tol=1e-5)
+    assert summary['n_pairs'] == 2
