@@ -1,0 +1,19 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_raft_check_SEN_a_good_morrow.gin
+# RAFT accuracy check (#48, stage 1 of spec #47): the full sequence evaluation of pretrained per-frame MATCH on all 40 frames of
+# TCE049's SEN_a_good_morrow_to_you_my_boy segment, plus metrics.json's 'raft_check' section. For each consecutive pair of
+# frames and each of the 3 held-out cameras, the render of frame t also draws the true motion of every visible texel into
+# frame t+1 (the answer key); RAFT-large runs on the rendered video (white background, on the CPU) and is scored against it on
+# skin (fitting_region_skin), on near-opaque pixels away from motion edges. The section has the median end-point error per
+# pair in px and mm (converted with the rendered depth), the median over pairs, and 'pass': median <= 1 mm.
+#
+# Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply. On top of its ~27 min, the
+# check adds RAFT-large on the CPU for 39 pairs x 3 cameras (~5 min) and one extra render per frame.
+# Smoke check first (3 frames, 1 held-out camera): add
+#   --gin_bindings "NFRAMES = 3" --gin_bindings "HELDOUT_CAMERA_IDS = ['402040']" --gin_bindings "HELDOUT_CAMERA_ANGLES = [[7.7, 24.0]]"
+#   --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/raft_check_smoketest'"
+
+include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-raft_check-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/raft_check_SEN_a_good_morrow'
+
+build_metric_collectors.raft_check = True
