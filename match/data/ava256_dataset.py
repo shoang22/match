@@ -277,13 +277,18 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
     def get_sequenceid(self, frame_id:str)->str:
         return self.framelist.loc[self.framelist['frame_id'] == frame_id, 'seg_id'].iloc[0]
 
+    @property
+    def registered_mesh_archive(self) -> Path:
+        """The capture's registered meshes (kinematic tracking), one NNNNNN.ply per frame."""
+        return self.dir / "kinematic_tracking" / "registration_vertices.zip"
+
     def load_verts(self, frame_id: str) -> np.ndarray:
-        zip_file_path = self.dir / "kinematic_tracking" / "registration_vertices.zip"
+        zip_file_path = self.registered_mesh_archive
         if not zip_file_path.exists() and not self.require_verts:
             verts = np.zeros((7306, 3), dtype=np.float32)
             # logging.warning(f'Couldnt find kinematic tracking vertices under path {zip_file_path}. Returning zeroed vertices.')
         else:
-            with ZipFile(self.dir / "kinematic_tracking" / "registration_vertices.zip") as f:
+            with ZipFile(zip_file_path) as f:
                 path = ZipPath(f, f"{int(frame_id):06d}.ply")
                 ply_bytes = path.read_bytes()
                 with io.BytesIO(ply_bytes) as b:

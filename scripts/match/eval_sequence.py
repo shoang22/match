@@ -63,14 +63,53 @@ def jitter_region(model) -> seq_metrics.TexelRegion:
     return seq_metrics.TexelRegion(JITTER_REGION, model.texels_in_vertex_group(JITTER_REGION))
 
 
-def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None) -> list[seq_metrics.MetricCollector]:
+# Correspondence error is averaged per face area: the template's vertex groups, by the name metrics.json uses.
+# Whether the lips are in fitting_region_skin or in mouth is checked by the RAFT accuracy check (#52).
+FACE_AREAS = {'skin': 'fitting_region_skin', 'eyes': 'eyes', 'mouth': 'mouth', 'ears': 'ears'}
+
+
+def face_areas(model) -> list[seq_metrics.TexelRegion]:
+    return [seq_metrics.TexelRegion(area, model.texels_in_vertex_group(group)) for area, group in FACE_AREAS.items()]
+
+
+def registered_texel_positions(model):
+    """(ctx) -> (L, 3) the frame's registered mesh (the batch's 'verts', dataset coordinates, metres) read at every
+    masked texel: barycentric interpolation on the texel's template triangle, as for the p2p loss's targets."""
+    def positions(ctx):
+        return model._masked_uvgridfeats_from_vertfeats(ctx.batch['verts'].float())[0]
+    return positions
+
+
+def registered_meshes_missing(capture):
+    """Why the capture has no registered meshes to score correspondence error against, or None if it has them."""
+    archive = getattr(capture, 'registered_mesh_archive', None)
+    if archive is None:
+        return f'{type(capture).__name__} captures have no registered meshes'
+    if not archive.is_file():
+        return (f'no registered meshes on disk: {archive} is missing (scripts/data/download_ava256.py '
+                '--assets kinematic_tracking)')
+    return None
+
+
+def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
+    """Correspondence error per face area if the capture has registered meshes on disk, else a note saying why not."""
+    missing = registered_meshes_missing(capture)
+    if missing:
+        return seq_metrics.CorrespondenceErrorNotComputed(missing)
+    return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model))
+
+
+def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
+                            correspondence: seq_metrics.MetricCollector = None) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
-    jitter averages over (all masked texels if None)."""
+    jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
+    (`correspondence_collector`), left out if None."""
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
     # RAFT for the temporal metrics runs on the CPU (~2.5 s per pair): the model still holds the GPU.
-    return [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
+    collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
+    return collectors + ([correspondence] if correspondence is not None else [])
 
 
 def load_sequence(opt, heldout_camera_ids, fixed_view_input_camera=None):
@@ -213,7 +252,8 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
     runner.eval()
 
     panels = build_panels(plan, opt)
-    collectors = build_metric_collectors(plan, jitter_region(runner.get_unwrapped_model()))
+    model = runner.get_unwrapped_model()
+    collectors = build_metric_collectors(plan, jitter_region(model), correspondence_collector(capture, model))
     video = seq_outputs.GridVideoWriter(out_dir, n_frames=plan.n_output_frames, fps=fps)
     preview = seq_outputs.GridVideoWriter(out_dir, n_frames=len(sequence), fps=preview_fps,
                                           name=seq_outputs.PREVIEW_VIDEO)

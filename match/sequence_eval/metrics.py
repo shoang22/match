@@ -243,3 +243,59 @@ class GeometricJitter:
         if self.region is not None:
             texels.update(region=self.region.name, n_texels=int(self.region.texels.sum()))
         return {'jitter': {'units': 'mm', 'texels': texels, 'per_frame': self.per_frame, 'summary': summary}}
+
+
+class CorrespondenceError:
+    """Distance between each texel's predicted position and the registered-mesh position of the spot it is assigned
+    to (GLOSSARY.md), per frame, averaged over the texels of each face area. Sliding can't see a texel that
+    faithfully follows the wrong spot; this can, where the subject has registered meshes.
+
+    registered_positions: (ctx) -> (L, 3) registered-mesh position of every masked texel at the frame, in metres, in
+      the Gaussians' coordinates (in the run: the frame's registered mesh interpolated at each texel's triangle and
+      barycentrics, scripts/match/eval_sequence.py).
+    areas: the face areas to average over, each a (L,) texel mask.
+
+    JSON section 'correspondence_error':
+      'units': 'mm'
+      'areas': {area: {'n_texels'}}
+      'per_frame': {frame_id: {area: mean distance}}
+      'summary': {area: {'mean', 'worst_frames'}}, highest error first
+    """
+
+    def __init__(self, registered_positions: Callable, areas: list):
+        self.registered_positions = registered_positions
+        self.areas = areas
+        self.per_frame = {}
+
+    def add_frame(self, ctx):
+        predicted = ctx.gaussians['xyz'][0, 0, :, :, 0].detach().float().cpu().T  # (L, 3)
+        registered = self.registered_positions(ctx).detach().float().cpu()
+        if registered.shape != predicted.shape:
+            raise ValueError(f'The registered-mesh positions have shape {tuple(registered.shape)}, the masked '
+                             f'Gaussians hold {tuple(predicted.shape)}')
+        distance = (predicted - registered).norm(dim=1) * MM_PER_WORLD_UNIT
+        self.per_frame[ctx.frame_id] = {area.name: distance[area.texels.cpu()].mean().item() for area in self.areas}
+
+    def finish(self):
+        summary = {area.name: summarize({f: e[area.name] for f, e in self.per_frame.items()}, higher_is_better=False)
+                   for area in self.areas}
+        areas = {area.name: {'n_texels': int(area.texels.sum())} for area in self.areas}
+        return {'correspondence_error': {'units': 'mm', 'areas': areas, 'per_frame': self.per_frame,
+                                         'summary': summary}}
+
+
+class CorrespondenceErrorNotComputed:
+    """Stands in for CorrespondenceError when the capture has no registered meshes: no scores, only a note in
+    metrics.json saying why.
+
+    JSON section 'correspondence_error': 'not computed: <reason>'
+    """
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+    def add_frame(self, ctx):
+        pass
+
+    def finish(self):
+        return {'correspondence_error': f'not computed: {self.reason}'}
