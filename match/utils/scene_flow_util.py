@@ -1,0 +1,138 @@
+"""Scene-flow triangulation: a 3D motion per position from several calibrated cameras' 2D optical flow.
+
+Shared by the sliding diagnostic's 3D view and by the offline build of the scene-flow loss's targets
+(spec #47). Every position is solved independently, all at once, in torch: a position seen by a camera
+projects to pixel p at frame t, the camera's flow moves it to p + flow(p) at frame t+1, and the motion is the
+3D displacement whose projections best match those moved pixels over the cameras that agree.
+
+Conventions, those of MATCH's clip batch:
+    Cameras: camera-to-world `C2W` (V, 4, 4) with OpenCV axes, and `fxfycxcy` (V, 4) normalised by the image
+        width and height, with the centre of the top-left pixel at (0.5, 0.5). Normalised intrinsics fit flow
+        at any resolution. Pass each frame's own cameras: the head crop moves between frames, and RAFT run on
+        the crops sees that shift as motion too.
+    Flow: (V, 2, H, W) in pixels, channels (dx, dy), from frame t to frame t+1 on frame t's pixel grid, i.e.
+        `metric_util.raft_flow`'s forward flow. Index [:, j, i] is the pixel whose centre is (i + 0.5, j + 0.5).
+    Positions and motion are in world units (metres in MATCH); nothing here depends on the unit.
+"""
+from typing import NamedTuple
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor
+
+from match.utils.geo_util import invert_c2w
+
+
+class Cameras(NamedTuple):
+    C2W: Tensor       # (V, 4, 4) camera to world
+    fxfycxcy: Tensor  # (V, 4) normalised by width and height
+
+
+class SceneFlow(NamedTuple):
+    motion: Tensor       # (N, 3) motion from frame t to t+1; zero wherever confidence is zero
+    confidence: Tensor   # (N,) in [0, 1]; zero below `min_inliers` agreeing cameras
+    inliers: Tensor      # (V, N) bool, the cameras the motion was solved from
+    residual_px: Tensor  # (N,) RMS reprojection error over the inlier cameras, in pixels
+
+
+class _Projection(NamedTuple):
+    pixels: Tensor     # (V, N, 2)
+    depth: Tensor      # (V, N)
+    jacobian: Tensor   # (V, N, 2, 3) d pixels / d world position
+
+
+def _project(points: Tensor, cameras: Cameras, height: int, width: int) -> _Projection:
+    w2c = invert_c2w(cameras.C2W)
+    R, t = w2c[:, :3, :3], w2c[:, :3, 3]
+    cam = torch.einsum('vij,nj->vni', R, points) + t[:, None]
+    x, y, z = cam.unbind(-1)
+    fx, fy, cx, cy = (cameras.fxfycxcy * cameras.fxfycxcy.new_tensor([width, height, width, height])).T[..., None]
+    pixels = torch.stack([fx * x / z + cx, fy * y / z + cy], dim=-1)
+    zero = torch.zeros_like(z)
+    d_pixels_d_cam = torch.stack([
+        torch.stack([fx / z, zero, -fx * x / z ** 2], dim=-1),
+        torch.stack([zero, fy / z, -fy * y / z ** 2], dim=-1),
+    ], dim=-2)
+    return _Projection(pixels, z, d_pixels_d_cam @ R[:, None])
+
+
+def _sample(flow: Tensor, pixels: Tensor) -> Tensor:
+    """Bilinear samples of (V, 2, H, W) flow at (V, N, 2) pixel coordinates -> (V, N, 2)."""
+    height, width = flow.shape[-2:]
+    grid = torch.stack([2 * pixels[..., 0] / width - 1, 2 * pixels[..., 1] / height - 1], dim=-1)
+    sampled = F.grid_sample(flow, grid[:, :, None], mode='bilinear', padding_mode='border', align_corners=False)
+    return sampled[..., 0].transpose(1, 2)
+
+
+def _solve_motion(points, next_cameras, targets, weights, height, width, iterations):
+    """Gauss-Newton on the weighted squared reprojection error at frame t+1 -> motion (N, 3), residual (V, N)."""
+    motion = torch.zeros_like(points)
+    eye = torch.eye(3, dtype=points.dtype, device=points.device)
+    for _ in range(iterations):
+        projection = _project(points + motion, next_cameras, height, width)
+        residual = targets - projection.pixels
+        J = projection.jacobian
+        JtW = J.transpose(-1, -2) * weights[..., None, None]
+        A = (JtW @ J).sum(0)
+        b = (JtW @ residual[..., None]).sum(0)[..., 0]
+        # A tiny ridge keeps A invertible for positions with too few cameras; their weights then give b = 0.
+        ridge = 1e-9 * A.diagonal(dim1=-2, dim2=-1).sum(-1).clamp_min(1e-30)
+        motion = motion + torch.linalg.solve(A + ridge[:, None, None] * eye, b)
+    residual = (targets - _project(points + motion, next_cameras, height, width).pixels).norm(dim=-1)
+    return motion, residual
+
+
+def _widest_ray_angle(points: Tensor, cameras: Cameras, mask: Tensor) -> Tensor:
+    """(N,) widest angle in radians between rays from the masked cameras' centres to each point."""
+    rays = F.normalize(points[None] - cameras.C2W[:, None, :3, 3], dim=-1)  # (V, N, 3)
+    min_cos = torch.ones(points.shape[0], dtype=points.dtype, device=points.device)
+    for v in range(rays.shape[0]):
+        cos = (rays[v][None] * rays).sum(-1)
+        cos = torch.where(mask[v][None] & mask, cos, torch.ones_like(cos))
+        min_cos = torch.minimum(min_cos, cos.min(0).values)
+    return torch.arccos(min_cos.clamp(-1, 1))
+
+
+@torch.autocast('cuda', enabled=False)
+def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Cameras, flow: Tensor,
+                           visible: Tensor, *, min_inliers: int = 3, full_confidence_inliers: int = 6,
+                           residual_scale_px: float = 0.5, full_confidence_angle_deg: float = 30.0,
+                           iterations: int = 3) -> SceneFlow:
+    """Triangulates each position's 3D motion from frame t to t+1 out of each camera's 2D flow.
+
+    Args:
+        points: (N, 3) reference positions at frame t.
+        cameras, next_cameras: the V cameras at frames t and t+1.
+        flow: (V, 2, H, W) each camera's flow from frame t to t+1, in pixels.
+        visible: (V, N) bool, whether each camera sees each position. Cameras that don't, and positions that
+            project behind a camera or outside its image, are left out of that position's triangulation.
+        min_inliers: confidence is zero with fewer agreeing cameras than this.
+        full_confidence_inliers, residual_scale_px, full_confidence_angle_deg: confidence is the product of
+            min(1, (inliers - 2) / (full_confidence_inliers - 2)), exp(-(residual / residual_scale_px)^2 / 2)
+            and min(1, widest ray angle / full_confidence_angle_deg).
+        iterations: Gauss-Newton steps; projection is nearly linear over one frame pair's motion.
+    """
+    dtype = torch.float32
+    points = points.to(dtype)
+    cameras = Cameras(*(x.to(dtype=dtype, device=points.device) for x in cameras))
+    next_cameras = Cameras(*(x.to(dtype=dtype, device=points.device) for x in next_cameras))
+    flow = flow.to(dtype=dtype, device=points.device)
+    height, width = flow.shape[-2:]
+
+    start = _project(points, cameras, height, width)
+    in_image = ((start.depth > 0) & (start.pixels[..., 0] >= 0) & (start.pixels[..., 0] <= width)
+                & (start.pixels[..., 1] >= 0) & (start.pixels[..., 1] <= height))
+    inliers = visible.to(points.device) & in_image
+    targets = start.pixels + _sample(flow, start.pixels)
+
+    motion, residual = _solve_motion(points, next_cameras, targets, inliers.to(dtype), height, width, iterations)
+
+    count = inliers.sum(0)
+    residual_px = ((residual ** 2 * inliers).sum(0) / count.clamp_min(1)).sqrt()
+    angle = _widest_ray_angle(points + motion, next_cameras, inliers)
+    confidence = (((count - 2) / (full_confidence_inliers - 2)).clamp(0, 1)
+                  * torch.exp(-0.5 * (residual_px / residual_scale_px) ** 2)
+                  * (angle / torch.deg2rad(torch.tensor(full_confidence_angle_deg))).clamp(max=1))
+    confidence = torch.where(count >= min_inliers, confidence, torch.zeros_like(confidence))
+    motion = torch.where(confidence[:, None] > 0, motion, torch.zeros_like(motion))
+    return SceneFlow(motion, confidence, inliers, residual_px)
