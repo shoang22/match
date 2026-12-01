@@ -173,5 +173,6 @@ def test_the_agreeing_cameras_are_written_as_a_uv_map(capture, tmp_path):
     assert (texels['agreeing_cameras'][:20] == 3).all() and (texels['agreeing_cameras'][20:] == V).all()
     assert texels['area_skin'].tolist() == areas(capture)[0].texels.tolist()
     assert int(texels['n_pairs']) == 1
+    assert texels['uv_mask'].shape == (20, 20) and len(texels['cameras']) == V
     for name in ('agreeing_cameras_map', 'difference_map'):
         assert (tmp_path / files[name]).stat().st_size > 0

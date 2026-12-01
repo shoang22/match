@@ -244,7 +244,9 @@ class Sliding3D:
         texels = self.texel_triangulation()
         np.savez_compressed(out_dir / TEXELS_FILE, n_pairs=len(self.per_pair),
                             **{k: v.numpy().astype(np.float32) for k, v in texels.items()},
-                            **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas})
+                            **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas},
+                            cameras=np.array(self.cameras),
+                            **({} if self.uv_mask is None else {'uv_mask': self.uv_mask.cpu().numpy()}))
         files = {'texels': TEXELS_FILE, 'agreeing_cameras_map': None, 'difference_map': None}
         if self.uv_mask is not None:
             write_maps(out_dir, self.uv_mask, texels, len(self.cameras),
