@@ -233,6 +233,14 @@ def raft_flow(frames: torch.Tensor, size: str = 'large', batch_size: int = 8):
     return flows[:len(first)], flows[len(first):]
 
 
+def raft_pair_flow(first: torch.Tensor, second: torch.Tensor, size: str = 'large', batch_size: int = 8):
+    """RAFT flow from each image of first to the matching image of second, (N, 3, H, W) float in [0, 1].
+
+    Returns (N, 2, H, W) in pixels, channels (dx, dy), on first's pixels: pixel p of first[i] moves to p + flow[i](p).
+    """
+    return _raft(first.float(), second.float(), size, batch_size)
+
+
 def _warp(x: torch.Tensor, flow: torch.Tensor) -> torch.Tensor:
     """Sample x (N, C, H, W) at p + flow(p) for each pixel p, bilinear, zeros outside."""
     _, _, h, w = x.shape
