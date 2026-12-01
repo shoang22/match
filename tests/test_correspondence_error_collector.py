@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from match.sequence_eval.context import FrameContext
-from match.sequence_eval.metrics import CorrespondenceError, TexelRegion
+from match.sequence_eval.metrics import CorrespondenceError, CorrespondenceErrorNotComputed, TexelRegion
 
 L = 300  # masked texels
 FRAMES = ['32885', '32897', '32909']
@@ -94,3 +94,12 @@ def test_registered_positions_that_dont_match_the_masked_texels_are_refused():
     collector = CorrespondenceError(registered_positions=lambda ctx: torch.zeros(L - 1, 3), areas=AREAS)
     with pytest.raises(ValueError, match='registered-mesh positions'):
         collector.add_frame(contexts([registered_mesh(0)] * len(FRAMES))[0])
+
+
+def test_without_registered_meshes_the_section_is_a_note_saying_why():
+    collector = CorrespondenceErrorNotComputed('no registered meshes on disk: x/registration_vertices.zip is missing')
+    for ctx in contexts([registered_mesh(i) for i in range(len(FRAMES))]):
+        collector.add_frame(ctx)
+
+    assert collector.finish() == {'correspondence_error': 'not computed: no registered meshes on disk: '
+                                                          'x/registration_vertices.zip is missing'}

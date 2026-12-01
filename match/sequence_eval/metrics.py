@@ -282,3 +282,20 @@ class CorrespondenceError:
         areas = {area.name: {'n_texels': int(area.texels.sum())} for area in self.areas}
         return {'correspondence_error': {'units': 'mm', 'areas': areas, 'per_frame': self.per_frame,
                                          'summary': summary}}
+
+
+class CorrespondenceErrorNotComputed:
+    """Stands in for CorrespondenceError when the capture has no registered meshes: no scores, only a note in
+    metrics.json saying why.
+
+    JSON section 'correspondence_error': 'not computed: <reason>'
+    """
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+    def add_frame(self, ctx):
+        pass
+
+    def finish(self):
+        return {'correspondence_error': f'not computed: {self.reason}'}
