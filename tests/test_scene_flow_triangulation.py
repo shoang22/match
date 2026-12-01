@@ -28,9 +28,15 @@ def move(points):
 
 
 def patch_points(seed=0):
-    """(N, 3) points on the plane within 30 mm of the head center, inside every camera's image."""
-    xy = np.random.default_rng(seed).uniform(-30, 30, size=(N, 2)) + HEAD_CENTER_MM[:2]
-    return np.concatenate([xy, np.full((N, 1), PLANE_Z)], axis=1)
+    """(N, 3) points on the plane within 33 mm of the head center, inside every camera's image, and at least
+    3 mm left or right of it so that flow sampled at a point never straddles the patch's two halves."""
+    xy = np.random.default_rng(seed).uniform(-30, 30, size=(N, 2))
+    xy[:, 0] += 3 * np.sign(xy[:, 0])
+    return np.concatenate([xy + HEAD_CENTER_MM[:2], np.full((N, 1), PLANE_Z)], axis=1)
+
+
+def on_left(points):
+    return points[..., 0] < HEAD_CENTER_MM[0]
 
 
 def shifted(camera):
@@ -68,17 +74,21 @@ def match_cameras(cameras):
 class Capture:
     """Two frames of the synthetic rig looking at the moving patch."""
 
-    def __init__(self, motion=move):
-        rig = make_rig()
-        next_rig = {i: shifted(cam) for i, cam in rig.items()}
-        self.cameras = match_cameras(rig)
-        self.next_cameras = match_cameras(next_rig)
-        self.flow = torch.tensor(np.stack([dense_flow(rig[i], next_rig[i], motion) for i in range(V)]),
-                                 dtype=torch.float32)
+    def __init__(self):
+        self.rig = make_rig()
+        self.next_rig = {i: shifted(cam) for i, cam in self.rig.items()}
+        self.cameras = match_cameras(self.rig)
+        self.next_cameras = match_cameras(self.next_rig)
+        self.flow = self.flow_seeing(lambda camera: move)
         points = patch_points()
         self.points = torch.tensor(points, dtype=torch.float32)
-        self.true_motion = torch.tensor(motion(points) - points, dtype=torch.float32)
+        self.true_motion = torch.tensor(move(points) - points, dtype=torch.float32)
         self.visible = torch.ones(V, N, dtype=torch.bool)
+
+    def flow_seeing(self, motion_of_camera):
+        """(V, 2, H, W) flow where camera v sees the patch move by `motion_of_camera(v)`."""
+        return torch.tensor(np.stack([dense_flow(self.rig[v], self.next_rig[v], motion_of_camera(v))
+                                      for v in range(V)]), dtype=torch.float32)
 
     def triangulate(self, flow=None, visible=None):
         return scene_flow_util.triangulate_scene_flow(
@@ -114,3 +124,57 @@ def test_ignores_one_deliberately_corrupted_camera(capture):
     assert not result.inliers[corrupted].any()
     assert result.inliers[[v for v in range(V) if v != corrupted]].all()
     assert (result.confidence > 0.5).all()
+
+
+def only(cameras):
+    visible = torch.zeros(V, N, dtype=torch.bool)
+    visible[list(cameras)] = True
+    return visible
+
+
+def test_three_agreeing_cameras_are_enough(capture):
+    result = capture.triangulate(visible=only([0, 3, 6]))
+
+    assert (result.motion - capture.true_motion).norm(dim=-1).max() < 0.01
+    assert (result.confidence > 0).all()
+
+
+def test_returns_zero_confidence_with_fewer_than_3_agreeing_cameras(capture):
+    two_cameras = capture.triangulate(visible=only([0, 3]))
+    assert (two_cameras.confidence == 0).all()
+    assert (two_cameras.motion == 0).all()
+
+    # Five cameras see the patch, but three of them each have a different bad flow, so only two agree.
+    flow = capture.flow.clone()
+    for camera, offset in [(1, [6.0, 0.0]), (2, [0.0, -6.0]), (5, [-5.0, 5.0])]:
+        flow[camera] += torch.tensor(offset)[:, None, None]
+    two_agree = capture.triangulate(flow=flow, visible=only([0, 1, 2, 3, 5]))
+    assert (two_agree.confidence == 0).all()
+    assert (two_agree.inliers.sum(0) < 3).all()
+
+
+def test_skips_cameras_marked_as_not_seeing_the_point(capture):
+    # Each half of the patch is seen by its own four cameras. Every other camera sees that half make a
+    # different motion, consistent across those eight cameras, so outlier rejection alone would side with them.
+    sees_left, sees_right = [0, 2, 5, 6], [1, 3, 4, 8]
+
+    def wrong(points):
+        return points + np.array([-4.0, 3.0, -2.0])
+
+    def motion_of_camera(v):
+        def motion(points):
+            seen = on_left(points) if v in sees_left else ~on_left(points) if v in sees_right else False
+            return np.where(np.asarray(seen)[..., None], move(points), wrong(points))
+        return motion
+
+    left = on_left(capture.points)
+    visible = torch.zeros(V, N, dtype=torch.bool)
+    visible[np.ix_(sees_left, left.numpy())] = True
+    visible[np.ix_(sees_right, (~left).numpy())] = True
+
+    result = capture.triangulate(flow=capture.flow_seeing(motion_of_camera), visible=visible)
+
+    assert 0 < left.sum() < N
+    assert (result.motion - capture.true_motion).norm(dim=-1).max() < 0.01
+    assert torch.equal(result.inliers, visible)
+    assert (result.confidence > 0).all()
