@@ -45,11 +45,12 @@ def test_the_check_is_off_by_default():
     assert raft_checks(eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS)) == []
 
 
-def test_turned_on_it_scores_the_skin_face_area_after_the_other_collectors():
+def test_turned_on_it_scores_every_face_area_gated_on_skin_after_the_other_collectors():
     collectors = eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS, raft_check=True)
 
     (check,) = raft_checks(collectors)
-    assert check.region is SKIN
+    assert check.areas == AREAS and check.gate_area == 'skin'
+    assert check.frame_steps == (1, 2, 3)
     assert collectors[:3] == [c for c in collectors if not isinstance(c, RaftAccuracyCheck)]
 
 
