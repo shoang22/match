@@ -1,0 +1,22 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_sliding_SEN_a_good_morrow.gin
+# Sliding diagnostic (#53; stage 2 of spec #47): the full sequence evaluation of pretrained per-frame MATCH on all 40 frames of
+# TCE049's SEN_a_good_morrow_to_you_my_boy segment, plus metrics.json's 'sliding' section. For each pair of consecutive frames
+# (7.5 fps) and each of the 3 held-out cameras, the render of the earlier frame also draws every texel's motion into the later
+# frame (MATCH's rendered motion) and the face area of each pixel; RAFT-large runs on the real footage both ways (on the CPU).
+# The section has, per pair and face area (skin, eyes, mouth, ears: FACE_AREAS in the script; the lips are in skin), the median
+# end-point error between MATCH's motion and RAFT's forward flow and RAFT's round-trip error (its noise floor), in px and mm
+# (converted with MATCH's rendered depth), on the pixels metric_util.flow_reliability_mask keeps; and the credit-weighted means
+# of each texel's error. OUT_DIR/sliding_texels.npz has the per-texel sliding (masked texel order, see
+# MatchModel.uv_grid_mask). See SlidingDiagnostic in match/sequence_eval/sliding.py.
+#
+# Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply.
+# With the diagnostic the run took ~7 min on one RTX 4090 (7.5 s per frame, RAFT-large on the CPU for 39 pairs x 3 cameras x 2 directions).
+# Smoke check first (3 frames, 1 held-out camera): add
+#   --gin_bindings "NFRAMES = 3" --gin_bindings "HELDOUT_CAMERA_IDS = ['402040']" --gin_bindings "HELDOUT_CAMERA_ANGLES = [[7.7, 24.0]]"
+#   --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/sliding_smoketest'"
+
+include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-sliding-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/sliding_SEN_a_good_morrow'
+
+build_metric_collectors.sliding = True

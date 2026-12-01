@@ -1,0 +1,219 @@
+"""The sliding diagnostic (stage 2 of spec #47): how far pretrained MATCH's texels move unlike the skin they are on.
+
+For each pair of consecutive source frames and each held-out camera, MATCH's rendered motion (each pixel's texel
+motion from the earlier frame to the later one, render_answer_key in flow_check.py, the RAFT accuracy check's answer
+key) is compared with RAFT's optical flow on the real footage, as end-point error. RAFT's own error from the
+forward-backward round trip is reported next to it as the noise floor: end-point error near that floor is flow
+noise, not sliding. Only pixels where the flow is reliable are scored (metric_util.flow_reliability_mask). Each
+pixel's error is credited back to the texels that drew it, weighted by their blending weights, which gives a
+sliding per texel and one average per face area.
+"""
+import math
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+import torch
+
+from match.sequence_eval.flow_check import (LIPS, REGION_WEIGHT_MIN, MotionFrame, _median, raft_forward_flow,
+                                            render_answer_key)
+from match.sequence_eval.metrics import TexelRegion, summarize
+from match.utils import metric_util
+
+TEXELS_FILE = 'sliding_texels.npz'
+
+
+def credit_to_texels(renderer, frame: MotionFrame, values: torch.Tensor, device='cuda') -> torch.Tensor:
+    """(L, K): each texel's share of per-pixel values (V, K, H, W) on frame's held-out cameras,
+    sum over cameras v and pixels p of w_i(p) * values[v, k, p], where w_i(p) is texel i's blending weight at p.
+
+    The transpose of rendering: K zero channels are rendered per texel and the gradient of
+    sum_p alpha(p) values(p) features(p) with respect to them is taken (the renderer divides the features by alpha,
+    so d features(p) / d c_i = w_i(p) / alpha(p)).
+    """
+    gaussians = {k: v.to(device) for k, v in frame.gaussians.items()}
+    n_texels = gaussians['xyz'].shape[-2]
+    channels = torch.zeros(1, 1, values.shape[1], n_texels, 1, device=device, requires_grad=True)
+    with torch.enable_grad():
+        out = renderer.render(gaussians, frame.C2W[None].to(device), frame.fxfycxcy[None].to(device), frame.height,
+                              frame.width, features=channels)
+        weighted = out['features'][0].float() * (out['alpha'][0].detach().float() * values.to(device).float())
+        (grad,) = torch.autograd.grad(weighted.sum(), channels)
+    return grad[0, 0, :, :, 0].T.cpu()
+
+
+class SlidingDiagnostic:
+    """End-point error between MATCH's rendered motion and RAFT on the real footage, per pair, face area and texel.
+
+    For each pair of consecutive frames (t-1, t) and each held-out camera, on frame t-1's pixels:
+      - end-point error: |MATCH's motion - RAFT's forward flow| in px; mm with MATCH's rendered depth z: px * z / fx;
+      - noise floor: RAFT's round-trip error |forward(p) + backward(p + forward(p))| (metric_util.round_trip_error),
+        in px and mm likewise. It is the sum of two flows' errors, so for independent errors in the two directions it
+        is about sqrt(2) times one flow's error, and an error both directions share (e.g. both too short) doesn't
+        show. The forward-backward test of the reliability mask caps it (at about 0.7 px for small motion), so
+        'noise_floor_unchecked_*' also gives it on the pixels that pass every other part of the mask.
+        It is a lower bound: on TCE049's skin it is 0.11 px, while the RAFT accuracy check (flow_check.py) measured
+        RAFT's error on MATCH's rendered video of the same segment at 0.75 px.
+    Scored pixels pass metric_util.flow_reliability_mask: RAFT's forward-backward test, not on a motion boundary of
+    RAFT's forward flow, foreground in the real mask at t-1 and landing on foreground at t, and MATCH's rendered
+    opacity above opacity_min. A pixel belongs to a face area when most of its blending weight is on the area's
+    texels (REGION_WEIGHT_MIN).
+
+    Per texel, each scored pixel's error is credited to the texels that drew it with their blending weights:
+    texel i's sliding is sum_p w_i(p) error(p) / sum_p w_i(p) over the scored pixels of all cameras (and, pooled,
+    of all pairs). A face area's texel average is sum over its texels of w_i(p) error(p) over the sum of w_i(p): the
+    credit-weighted mean, so a texel only barely showing behind another counts for little.
+
+    areas: the face areas (TexelRegion), rendered as one channel each.
+    motion: (earlier, later: MotionFrame, regions (R, L) bool) -> AnswerKey, MATCH's rendered motion; default:
+      render_answer_key with the model's renderer (ctx.runner).
+    credit: (frame: MotionFrame, values (V, K, H, W)) -> (L, K), credit_to_texels; default: with the model's renderer.
+    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default: RAFT-large on the CPU.
+    out_dir: if set, finish() writes the per-texel sliding there (TEXELS_FILE, see texel_sliding()).
+
+    JSON section 'sliding':
+      'units', 'cameras', 'areas': {area: n_texels}, 'lips', 'mask': the reliability mask's thresholds
+      'per_pair': {frame_id: {'previous_frame',
+                              'n_pixels_kept': {mask part | 'all': pixels passing it, all cameras},
+                              'areas': {area: {'epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm': medians of
+                                               the scored pixels of all cameras,
+                                               'noise_floor_unchecked_px', 'noise_floor_unchecked_mm',
+                                               'n_pixels': scored, 'n_opaque': near-opaque before the mask,
+                                               'texel_epe_mm', 'texel_noise_floor_mm': credit-weighted means}}}}
+        keyed by the later frame of each pair
+      'summary': {area: {'epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'noise_floor_unchecked_px',
+                         'noise_floor_unchecked_mm': medians over pairs of the per-pair medians,
+                         'epe_over_noise_floor': epe_mm / noise_floor_mm,
+                         'texel_epe_mm', 'texel_noise_floor_mm': credit-weighted means over all pairs,
+                         'n_texels_scored': texels with any credit, 'n_pairs', 'worst_pairs' (by epe_mm)}}
+      'texels_file': TEXELS_FILE in out_dir, or None
+    """
+
+    PIXEL_SCORES = ('epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'noise_floor_unchecked_px',
+                    'noise_floor_unchecked_mm')
+
+    def __init__(self, areas: list[TexelRegion], opacity_min: float = metric_util.RELIABILITY['opacity_min'],
+                 motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
+                 out_dir=None):
+        self.areas = areas
+        self.opacity_min = opacity_min
+        self.motion = motion
+        self.credit = credit
+        self.flow_estimator = flow_estimator or raft_forward_flow
+        self.out_dir = out_dir
+        self.previous = None
+        self.cameras = []
+        self.per_pair = {}
+        # per texel, over all pairs: credited weight, and credited end-point error and noise floor in mm
+        self.texel_sums = None
+
+    def add_frame(self, ctx):
+        if self.motion is None or self.credit is None:
+            renderer = ctx.runner.get_unwrapped_model().gs_renderer
+            self.motion = self.motion or (lambda earlier, later, regions: render_answer_key(renderer, earlier, later,
+                                                                                            regions))
+            self.credit = self.credit or (lambda frame, values: credit_to_texels(renderer, frame, values))
+        current = MotionFrame.from_context(ctx)
+        if current.real is None or current.masks is None:
+            raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; frame '
+                             f'{current.frame_id} has none')
+        self.cameras = current.cameras
+        if self.previous is not None:
+            self.per_pair[current.frame_id] = self._score_pair(self.previous, current)
+        self.previous = current
+
+    def _score_pair(self, earlier, later):
+        regions = torch.stack([a.texels.cpu() for a in self.areas])
+        motion = self.motion(earlier, later, regions)
+        forward = self.flow_estimator(earlier.real, later.real)
+        backward = self.flow_estimator(later.real, earlier.real)
+        fx_px = earlier.fxfycxcy[:, 0] * earlier.width
+        mm_per_px = motion.depth_mm / fx_px[:, None, None, None]
+        epe_px = (motion.flow - forward).norm(dim=1, keepdim=True)
+        noise_px = metric_util.round_trip_error(forward, backward)
+        pixel_scores = {'epe_px': epe_px, 'epe_mm': epe_px * mm_per_px,
+                        'noise_floor_px': noise_px, 'noise_floor_mm': noise_px * mm_per_px}
+
+        reliability = (forward, backward, earlier.masks, later.masks, motion.alpha, self.opacity_min)
+        scored = metric_util.flow_reliability_mask(*reliability)
+        # the parts, to count what each keeps and to give the noise floor without the forward-backward test's cap
+        parts = metric_util.flow_reliability_parts(*reliability)
+        unchecked = parts['off_boundary'] & parts['foreground'] & parts['near_opaque']
+
+        def where_scored(x):
+            return torch.where(scored, x, 0.0)
+
+        credited = self.credit(earlier, torch.cat([scored.float(), where_scored(pixel_scores['epe_mm']),
+                                                   where_scored(pixel_scores['noise_floor_mm'])], dim=1)).double()
+        self.texel_sums = credited if self.texel_sums is None else self.texel_sums + credited
+
+        areas = {}
+        for i, area in enumerate(self.areas):
+            pixels = motion.regions[:, i:i + 1] >= REGION_WEIGHT_MIN
+            scores = {name: _median(values[scored & pixels]) for name, values in pixel_scores.items()}
+            scores['noise_floor_unchecked_px'] = _median(noise_px[unchecked & pixels])
+            scores['noise_floor_unchecked_mm'] = _median(pixel_scores['noise_floor_mm'][unchecked & pixels])
+            scores['n_pixels'] = int((scored & pixels).sum())
+            scores['n_opaque'] = int((parts['near_opaque'] & pixels).sum())
+            scores.update(self._texel_means(credited, area))
+            areas[area.name] = scores
+        kept = {name: int(part.sum()) for name, part in parts.items()}
+        kept['all'] = int(scored.sum())
+        return {'previous_frame': earlier.frame_id, 'n_pixels_kept': kept, 'areas': areas}
+
+    @staticmethod
+    def _texel_means(credited, area):
+        weight, epe, noise = credited[area.texels.cpu()].sum(0).tolist()
+        return {'texel_epe_mm': epe / weight if weight > 0 else math.nan,
+                'texel_noise_floor_mm': noise / weight if weight > 0 else math.nan}
+
+    def texel_sliding(self) -> dict:
+        """Per texel, over all pairs so far, (L,) float64 tensors: 'weight', the blending weight credited to it from
+        scored pixels; 'epe_mm' and 'noise_floor_mm', the credit-weighted means of its end-point error and noise
+        floor (nan for a texel with no credit)."""
+        if self.texel_sums is None:
+            n_texels = self.areas[0].texels.numel() if self.areas else 0
+            empty = torch.zeros(n_texels, dtype=torch.float64)
+            return {'weight': empty, 'epe_mm': empty + math.nan, 'noise_floor_mm': empty + math.nan}
+        weight, epe, noise = self.texel_sums.unbind(1)
+        safe = weight.clamp_min(1e-300)
+        return {'weight': weight, 'epe_mm': torch.where(weight > 0, epe / safe, math.nan),
+                'noise_floor_mm': torch.where(weight > 0, noise / safe, math.nan)}
+
+    def _summary(self):
+        summary = {}
+        for area in self.areas:
+            pairs = {f: p['areas'][area.name] for f, p in self.per_pair.items()}
+            entry = {name: _median(torch.tensor([s[name] for s in pairs.values() if math.isfinite(s[name])]))
+                     for name in self.PIXEL_SCORES}
+            entry['epe_over_noise_floor'] = (entry['epe_mm'] / entry['noise_floor_mm']
+                                             if entry['noise_floor_mm'] > 0 else math.nan)
+            if self.texel_sums is None:
+                entry.update(texel_epe_mm=math.nan, texel_noise_floor_mm=math.nan)
+                entry['n_texels_scored'] = 0
+            else:
+                entry.update(self._texel_means(self.texel_sums, area))
+                entry['n_texels_scored'] = int((self.texel_sums[area.texels.cpu(), 0] > 0).sum())
+            entry['n_pairs'] = sum(math.isfinite(s['epe_mm']) for s in pairs.values())
+            entry['worst_pairs'] = summarize({f: s['epe_mm'] for f, s in pairs.items()},
+                                             higher_is_better=False)['worst_frames']
+            summary[area.name] = entry
+        return summary
+
+    def _write_texels(self):
+        if self.out_dir is None:
+            return None
+        texels = self.texel_sliding()
+        np.savez_compressed(Path(self.out_dir) / TEXELS_FILE, n_pairs=len(self.per_pair),
+                            **{k: v.numpy().astype(np.float32) for k, v in texels.items()},
+                            **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas})
+        return TEXELS_FILE
+
+    def finish(self):
+        return {'sliding': {
+            'units': "px and mm (px converted with MATCH's rendered depth)",
+            'cameras': self.cameras, 'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS,
+            'mask': {**metric_util.RELIABILITY, 'opacity_min': self.opacity_min,
+                     'region_weight_min': REGION_WEIGHT_MIN},
+            'per_pair': self.per_pair, 'summary': self._summary(), 'texels_file': self._write_texels(),
+        }}

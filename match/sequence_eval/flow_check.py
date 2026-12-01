@@ -36,10 +36,16 @@ class MotionFrame:
     C2W: torch.Tensor  # (V, 4, 4)
     fxfycxcy: torch.Tensor  # (V, 4), normalised by the crop's W, H
     images: torch.Tensor  # (V, 3, H, W) MATCH's render on white, in [0, 1]
+    real: torch.Tensor = None  # (V, 3, H, W) the real footage, background as captured (None if the context has none)
+    masks: torch.Tensor = None  # (V, 1, H, W) the real foreground masks in [0, 1] (None if the context has none)
 
     @classmethod
     def from_context(cls, ctx: FrameContext):
         views = list(ctx.heldout.values())
+
+        def stacked(images):
+            return None if any(x is None for x in images) else torch.stack(images).detach().float().cpu()
+
         return cls(
             frame_id=ctx.frame_id,
             gaussians={k: v.detach().cpu() for k, v in ctx.gaussians.items() if k in RENDERED_KEYS},
@@ -47,6 +53,8 @@ class MotionFrame:
             C2W=torch.stack([v.C2W for v in views]).detach().float().cpu(),
             fxfycxcy=torch.stack([v.fxfycxcy for v in views]).detach().float().cpu(),
             images=torch.stack([v.pred for v in views]).detach().float().cpu(),
+            real=stacked([v.real for v in views]),
+            masks=stacked([v.mask for v in views]),
         )
 
     @property
