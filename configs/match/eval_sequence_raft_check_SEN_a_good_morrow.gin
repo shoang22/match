@@ -1,14 +1,15 @@
 # PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_raft_check_SEN_a_good_morrow.gin
-# RAFT accuracy check (#48, stage 1 of spec #47): the full sequence evaluation of pretrained per-frame MATCH on all 40 frames of
-# TCE049's SEN_a_good_morrow_to_you_my_boy segment, plus metrics.json's 'raft_check' section. For each consecutive pair of
-# frames and each of the 3 held-out cameras, the render of frame t also draws the true motion of every visible texel into
-# frame t+1 (the answer key); RAFT-large runs on the rendered video (white background, on the CPU) and is scored against it on
-# skin (face area 'skin' = fitting_region_skin, FACE_AREAS in the script), on near-opaque pixels away from motion edges. The
-# section has the median end-point error per pair in px and mm (converted with the rendered depth), the median over pairs, and
-# 'pass': median <= 1 mm.
+# RAFT accuracy check (#48, #52; stage 1 of spec #47): the full sequence evaluation of pretrained per-frame MATCH on all 40 frames
+# of TCE049's SEN_a_good_morrow_to_you_my_boy segment, plus metrics.json's 'raft_check' section. For each pair of frames 1, 2 and
+# 3 apart (7.5, 3.75 and 2.5 fps) and each of the 3 held-out cameras, the render of the earlier frame also draws the true motion of
+# every visible texel into the later frame (the answer key), and the face area of each pixel; RAFT-large runs on the rendered video
+# (white background, on the CPU) and is scored against it per face area (skin, eyes, mouth, ears: FACE_AREAS in the script; the
+# lips are in skin), per mask of unambiguous pixels and by the size of the true motion. The section has the median end-point error
+# per pair in px and mm (converted with the rendered depth), the median over pairs, and 'pass': the median on skin at 7.5 fps
+# under the 'exact_key' mask <= 1 mm. See RaftAccuracyCheck in match/sequence_eval/flow_check.py for the masks.
 #
-# Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply. On top of its ~27 min, the
-# check adds RAFT-large on the CPU for 39 pairs x 3 cameras (~5 min) and one extra render per frame.
+# Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply. With the check the run took
+# ~11 min on one RTX 4090 (RAFT-large on the CPU for 114 pairs x 3 cameras, two extra renders per pair).
 # Smoke check first (3 frames, 1 held-out camera): add
 #   --gin_bindings "NFRAMES = 3" --gin_bindings "HELDOUT_CAMERA_IDS = ['402040']" --gin_bindings "HELDOUT_CAMERA_ANGLES = [[7.7, 24.0]]"
 #   --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/raft_check_smoketest'"
