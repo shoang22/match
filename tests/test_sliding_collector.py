@@ -374,3 +374,32 @@ def test_sliding_is_broken_down_by_the_size_of_the_motion_raft_sees():
     assert small['n_pixels'] == large['n_pixels'] == 2 * H * 12
     assert all(b['n_pixels'] == 0 and math.isnan(b['epe_px']) for b in skin[3:] + [skin[1]])
     assert 'forward flow' in breakdown['binned_by']
+
+
+# The texels' places in a 4 x 4 UV grid: the masked cells in row-major order (MatchModel.uv_grid_mask).
+UV_MASK = torch.tensor([[0, 1, 1, 0], [1, 1, 1, 1], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=torch.bool)
+
+
+def test_uv_image_puts_each_texel_at_its_place_in_the_uv_grid():
+    from match.sequence_eval.uv_maps import uv_image
+
+    image = uv_image(torch.arange(N_TEXELS, dtype=torch.float64), UV_MASK)
+
+    assert image.shape == (4, 4)
+    assert image[0, 1] == 0 and image[0, 2] == 1 and image[1, 0] == 2 and image[2, 1] == 6 and image[3, 3] == 7
+    assert torch.isnan(image[~UV_MASK]).all()
+
+
+def test_the_run_writes_a_uv_heatmap_of_each_texels_sliding_and_drift(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    _, sections = collect(match_flow=offset(0, 0, 0.5), out_dir=tmp_path, uv_mask=UV_MASK)
+
+    sliding = sections['sliding']
+    image = Image.open(tmp_path / sliding['heatmap_file'])
+    assert image.format == 'PNG' and image.width > 400
+    texels = np.load(tmp_path / sliding['texels_file'])
+    assert (texels['uv_mask'] == UV_MASK.numpy()).all()
+    assert np.allclose(texels['drift_mm'][0, 0], [20.0, 0.0]) and texels['drift_size_mm'][0] == 20.0
+    assert texels['cameras'].tolist() == CAMERAS
