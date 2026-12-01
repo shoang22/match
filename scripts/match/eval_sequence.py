@@ -15,7 +15,8 @@ Extension points (one place each):
 - how each frame's Gaussian texture is predicted: `build_predictor` (predictors in match/sequence_eval/predictors.py)
 - grid panels: `build_panels` (panel classes in match/sequence_eval/panels.py)
 - metrics: `build_metric_collectors` (collectors in match/sequence_eval/metrics.py, the RAFT accuracy check
-  in match/sequence_eval/flow_check.py and the sliding diagnostic in match/sequence_eval/sliding.py)
+  in match/sequence_eval/flow_check.py and the sliding diagnostic in match/sequence_eval/sliding.py and
+  sliding_3d.py)
 - outputs: `write_outputs` (helpers in match/sequence_eval/outputs.py)
 """
 import os
@@ -39,6 +40,7 @@ from match.sequence_eval import panels as seq_panels
 from match.sequence_eval import plots as seq_plots
 from match.sequence_eval import predictors as seq_predictors
 from match.sequence_eval import sliding as seq_sliding
+from match.sequence_eval import sliding_3d as seq_sliding_3d
 from match.sequence_eval.context import SequencePlan, build_frame_context
 from match.sequence_eval.frames import (FrameLoadError, SequenceFrames, check_fixed_view_input_camera,
                                         check_heldout_cameras, closest_to_frontal, frame_ids, segment_ids,
@@ -106,7 +108,7 @@ def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
 def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
                             correspondence: seq_metrics.MetricCollector = None,
                             areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False,
-                            capture_fps: int = 90, sliding: bool = False,
+                            capture_fps: int = 90, sliding: bool = False, sliding_3d: bool = False,
                             out_dir=None) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
@@ -122,6 +124,10 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
       the per-texel sliding in out_dir/sliding_texels.npz): MATCH's rendered motion against RAFT on the held-out
       cameras' real footage, per pair, face area and texel. Off by default: per pair it adds two renders and
       RAFT-large on the CPU both ways per held-out camera.
+    sliding_3d: also run the sliding diagnostic's 3D view (match/sequence_eval/sliding_3d.py, metrics.json's
+      'sliding_3d' section, per-texel arrays and UV maps of the agreeing cameras and the 3D difference in out_dir):
+      each texel's motion triangulated from the 12 input cameras' RAFT flow against MATCH's 3D motion. Off by default:
+      per pair it adds a depth render and RAFT-large on the CPU both ways per input camera, and the triangulation.
     """
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
@@ -139,6 +145,8 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
             raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; this run '
                              'has no held-out cameras')
         collectors.append(seq_sliding.SlidingDiagnostic(areas or [], out_dir=out_dir))
+    if sliding_3d:
+        collectors.append(seq_sliding_3d.Sliding3D(areas or [], out_dir=out_dir))
     return collectors
 
 
