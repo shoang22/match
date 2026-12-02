@@ -465,6 +465,14 @@ def test_a_researchers_judgement_of_a_clear_hotspot_is_a_go_without_the_error_co
     assert not go['error_condition_met'] and go['go'] is True
 
 
+def test_judged_against_rafts_measured_error_the_go_condition_says_the_two_errors_are_scored_on_different_pixels():
+    caveat = go_condition_run(raft_error_mm=15.0)['caveat']
+
+    # The end-point error is scored under the reliability mask, RAFT's measured error under the RAFT check's exact key.
+    assert 'flow_reliability_mask' in caveat and 'exact_key' in caveat
+    assert go_condition_run()['caveat'] is None  # the round-trip floor is scored on the same pixels
+
+
 def test_an_error_well_above_rafts_measured_error_is_a_go():
     go = go_condition_run(raft_error_mm=10.0)  # 20 mm is 2x
 

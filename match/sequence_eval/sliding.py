@@ -41,6 +41,11 @@ NOISE_FLOORS = {
     'raft_accuracy_check': "RAFT's error against the exact motion on MATCH's rendered video of the same frames and "
                            "held-out cameras: the RAFT accuracy check's gate number (raft_check.gate, stage 1).",
 }
+LIKE_FOR_LIKE = ("Not like for like: the end-point error is scored on the pixels metric_util.flow_reliability_mask keeps "
+                 "on the real footage, whose motion-boundary test (Ruder et al.) keeps mostly fast-moving skin, and "
+                 "RAFT's measured error on the RAFT check's 'exact_key' pixels, which keep the skin whatever its speed, "
+                 "most of it slow. RAFT's error grows with motion, so the ratio leans towards go; 'motion_size' in both "
+                 "sections compares them by motion size.")
 VERDICT_REASON = {
     'raft_accuracy_check': "RAFT's error measured against the exact motion is the error the end-point error actually "
                            "contains; the round trip hides the part of it both directions share, so on its own it "
@@ -149,6 +154,7 @@ class SlidingDiagnostic:
                                          'met': epe_over_noise_floor >= factor, 'what'}},
                        'verdict_uses': the noise floor the verdict is judged against ('raft_accuracy_check' when it
                                        ran, else 'round_trip'), 'reason',
+                       'caveat': LIKE_FOR_LIKE when judged against the RAFT accuracy check's error, else None,
                        'error_condition_met',
                        'hotspot': {'clear_hotspot', 'judgement': clear_hotspot and hotspot_judgement as given,
                                    'heatmap_file', 'note'},
@@ -428,6 +434,7 @@ class SlidingDiagnostic:
         met = floors[uses]['met']
         return {'condition': GO_CONDITION, 'area': GO_AREA, 'factor': GO_FACTOR, 'epe_mm': epe_mm,
                 'noise_floors': floors, 'verdict_uses': uses, 'reason': VERDICT_REASON[uses],
+                'caveat': LIKE_FOR_LIKE if uses == 'raft_accuracy_check' else None,
                 'error_condition_met': met,
                 'hotspot': {'clear_hotspot': self.clear_hotspot, 'judgement': self.hotspot_judgement,
                             'heatmap_file': heatmap_file,
