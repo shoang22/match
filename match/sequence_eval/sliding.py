@@ -16,7 +16,7 @@ import numpy as np
 import torch
 
 from match.sequence_eval.flow_check import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, _median,
-                                            raft_forward_flow, render_answer_key)
+                                            render_answer_key)
 from match.sequence_eval.metrics import TexelRegion, summarize
 from match.sequence_eval.uv_maps import write_uv_heatmaps
 from match.utils import metric_util
@@ -94,7 +94,8 @@ class SlidingDiagnostic:
     motion: (earlier, later: MotionFrame, regions (R, L) bool) -> AnswerKey, MATCH's rendered motion; default:
       render_answer_key with the model's renderer (ctx.runner).
     credit: (frame: MotionFrame, values (V, K, H, W)) -> (L, K), credit_to_texels; default: with the model's renderer.
-    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default: RAFT-large on the CPU.
+    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default:
+      metric_util.raft_pair_flow, RAFT-large on the CPU, where the frames are kept.
     out_dir: if set, finish() writes the per-texel sliding and drift there (TEXELS_FILE, see texel_sliding() and
       texel_drift(), with the UV grid's mask 'uv_mask') and their UV heatmap (HEATMAP_FILE).
     uv_mask: (uv_res, uv_res) bool, the texels' cells of the UV grid (MatchModel.uv_grid_mask[..., 0]); default: the
@@ -159,7 +160,7 @@ class SlidingDiagnostic:
         self.opacity_min = opacity_min
         self.motion = motion
         self.credit = credit
-        self.flow_estimator = flow_estimator or raft_forward_flow
+        self.flow_estimator = flow_estimator or metric_util.raft_pair_flow
         self.out_dir = out_dir
         self.uv_mask = uv_mask
         self.heatmap_neighbourhood = heatmap_neighbourhood

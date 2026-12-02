@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from match.sequence_eval import uv_maps
-from match.sequence_eval.flow_check import _median, raft_forward_flow
+from match.sequence_eval.flow_check import _median
 from match.sequence_eval.metrics import TexelRegion, summarize
 from match.utils import metric_util, scene_flow_util
 from match.utils.math_util import MM_PER_WORLD_UNIT
@@ -86,7 +86,8 @@ class Sliding3D:
     in mm.
 
     areas: the face areas (TexelRegion).
-    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default: RAFT-large on the CPU.
+    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default:
+      metric_util.raft_pair_flow, RAFT-large on the CPU, where the frames are kept.
     visibility: (frame: InputFrame) -> (V, L) bool, which input cameras see each texel of the frame; default:
       scene_flow_util.rendered_visibility with the model's renderer (ctx.runner) and VISIBILITY.
     uv_mask: (uv_res, uv_res) bool, where the masked texels sit on the UV grid (row-major); default: the model's
@@ -119,7 +120,7 @@ class Sliding3D:
                  uv_mask: torch.Tensor = None, triangulation: dict = None, chunk: int = 2 ** 18, device='cpu',
                  out_dir=None):
         self.areas = areas
-        self.flow_estimator = flow_estimator or raft_forward_flow
+        self.flow_estimator = flow_estimator or metric_util.raft_pair_flow
         self.visibility = visibility
         self.uv_mask = uv_mask
         self.triangulation = {**TRIANGULATION, **(triangulation or {})}

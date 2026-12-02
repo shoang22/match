@@ -90,11 +90,6 @@ def render_answer_key(renderer, earlier: MotionFrame, later: MotionFrame, region
                      depth_mm=out['depth'][0].cpu() * MM_PER_WORLD_UNIT, regions=out['features'][0].cpu())
 
 
-def raft_forward_flow(first, second, size='large', batch_size=8, device='cpu'):
-    """RAFT flow from first to second (N, 3, H, W) in [0, 1], on `device`: (N, 2, H, W) px on first's pixels."""
-    return metric_util.raft_pair_flow(first.to(device), second.to(device), size, batch_size).cpu()
-
-
 def _grow(mask, radius):
     """(V, 1, H, W) bool: pixels within `radius` px (Chebyshev) of a True pixel of mask."""
     return tF.max_pool2d(mask.float(), 2 * radius + 1, stride=1, padding=radius) > 0
@@ -163,7 +158,8 @@ class RaftAccuracyCheck:
     capture_fps: frame IDs per second, to give each frame step's frame rate.
     answer_key: (earlier, later: MotionFrame, regions (R, L) bool) -> AnswerKey; default: render_answer_key with
       the model's renderer (ctx.runner). Called for each pair both ways round: the backward key gives visibility.
-    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default: RAFT-large on the CPU.
+    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default:
+      metric_util.raft_pair_flow, RAFT-large on the CPU, where the frames are kept.
 
     JSON section 'raft_check':
       'areas': {area: n_texels}, 'lips': which area the lips are in, 'cameras': the held-out cameras
@@ -203,7 +199,7 @@ class RaftAccuracyCheck:
         self.motion_edge_radius = motion_edge_radius
         self.jump_px = jump_px
         self.answer_key = answer_key
-        self.flow_estimator = flow_estimator or raft_forward_flow
+        self.flow_estimator = flow_estimator or metric_util.raft_pair_flow
         self.window = []  # the last max(frame_steps) frames
         self.cameras = []
         self.per_pair = {s: {} for s in self.frame_steps}
