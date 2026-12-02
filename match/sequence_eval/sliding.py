@@ -15,9 +15,10 @@ from typing import Callable
 import numpy as np
 import torch
 
-from match.sequence_eval.frame_pairs import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, median,
-                                             render_answer_key)
-from match.sequence_eval.metrics import TexelRegion, summarize
+from match.sequence_eval.frame_pairs import (LIPS, REGION_WEIGHT_MIN, MotionFrame, by_motion_size, median,
+                                             model_renderer, model_uv_mask, motion_bin, n_texels, render_answer_key,
+                                             summarize_pairs, write_texel_arrays)
+from match.sequence_eval.metrics import TexelRegion
 from match.sequence_eval.uv_maps import write_uv_heatmaps
 from match.utils import metric_util
 
@@ -178,12 +179,12 @@ class SlidingDiagnostic:
 
     def add_frame(self, ctx):
         if self.motion is None or self.credit is None:
-            renderer = ctx.runner.get_unwrapped_model().gs_renderer
+            renderer = model_renderer(ctx)
             self.motion = self.motion or (lambda earlier, later, regions: render_answer_key(renderer, earlier, later,
                                                                                             regions))
             self.credit = self.credit or (lambda frame, values: credit_to_texels(renderer, frame, values))
         if self.out_dir is not None and self.uv_mask is None:
-            self.uv_mask = ctx.runner.get_unwrapped_model().uv_grid_mask[..., 0].cpu()
+            self.uv_mask = model_uv_mask(ctx)
         current = MotionFrame.from_context(ctx)
         if current.real is None or current.masks is None:
             raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; frame '
@@ -221,14 +222,13 @@ class SlidingDiagnostic:
         credited = credited[:, :3]
         self.texel_sums = credited if self.texel_sums is None else self.texel_sums + credited
 
-        motion_bin = torch.bucketize(forward.norm(dim=1, keepdim=True),
-                                     torch.tensor(MOTION_BIN_EDGES_PX[1:], dtype=forward.dtype), right=True)
+        bins = motion_bin(forward)
         areas = {}
         for i, area in enumerate(self.areas):
             pixels = motion.regions[:, i:i + 1] >= REGION_WEIGHT_MIN
             # float16 keeps the pooled scores of a 40-frame run in a few hundred MB
             self.pooled.setdefault(area.name, []).append(
-                (motion_bin[scored & pixels].to(torch.int8),
+                (bins[scored & pixels].to(torch.int8),
                  *(pixel_scores[name][scored & pixels].half() for name in self.PIXEL_SCORES[:4])))
             scores = {name: median(values[scored & pixels]) for name, values in pixel_scores.items()}
             scores['noise_floor_unchecked_px'] = median(noise_px[unchecked & pixels])
@@ -287,9 +287,8 @@ class SlidingDiagnostic:
           'weight': (L, V) the credited weight per camera; 'n_pairs': (L, V) the pairs in which it was credited.
         """
         if self.drift_sums is None:
-            n_texels, n_cameras = (self.areas[0].texels.numel() if self.areas else 0), len(self.camera_ids)
-            empty = torch.zeros(n_texels, n_cameras, dtype=torch.float64)
-            return {'cameras': list(self.camera_ids), 'drift_mm': torch.zeros(n_texels, n_cameras, 2, dtype=torch.float64),
+            empty = torch.zeros(n_texels(self.areas), len(self.camera_ids), dtype=torch.float64)
+            return {'cameras': list(self.camera_ids), 'drift_mm': torch.zeros(*empty.shape, 2, dtype=torch.float64),
                     'drift_size_mm': empty[:, 0] + math.nan, 'random_walk_mm': empty[:, 0] + math.nan,
                     'weight': empty, 'n_pairs': empty.long()}
         weight = self.drift_weight
@@ -315,8 +314,7 @@ class SlidingDiagnostic:
         scored pixels; 'epe_mm' and 'noise_floor_mm', the credit-weighted means of its end-point error and noise
         floor (nan for a texel with no credit)."""
         if self.texel_sums is None:
-            n_texels = self.areas[0].texels.numel() if self.areas else 0
-            empty = torch.zeros(n_texels, dtype=torch.float64)
+            empty = torch.zeros(n_texels(self.areas), dtype=torch.float64)
             return {'weight': empty, 'epe_mm': empty + math.nan, 'noise_floor_mm': empty + math.nan}
         weight, epe, noise = self.texel_sums.unbind(1)
         safe = weight.clamp_min(1e-300)
@@ -326,9 +324,8 @@ class SlidingDiagnostic:
     def _summary(self):
         summary = {}
         for area in self.areas:
-            pairs = {f: p['areas'][area.name] for f, p in self.per_pair.items()}
-            entry = {name: median(torch.tensor([s[name] for s in pairs.values() if math.isfinite(s[name])]))
-                     for name in self.PIXEL_SCORES}
+            entry = summarize_pairs({f: p['areas'][area.name] for f, p in self.per_pair.items()}, self.PIXEL_SCORES,
+                                    by='epe_mm')
             entry['epe_over_noise_floor'] = (entry['epe_mm'] / entry['noise_floor_mm']
                                              if entry['noise_floor_mm'] > 0 else math.nan)
             if self.texel_sums is None:
@@ -337,23 +334,12 @@ class SlidingDiagnostic:
             else:
                 entry.update(self._texel_means(self.texel_sums, area))
                 entry['n_texels_scored'] = int((self.texel_sums[area.texels.cpu(), 0] > 0).sum())
-            entry['n_pairs'] = sum(math.isfinite(s['epe_mm']) for s in pairs.values())
-            entry['worst_pairs'] = summarize({f: s['epe_mm'] for f, s in pairs.items()},
-                                             higher_is_better=False)['worst_frames']
             summary[area.name] = entry
         return summary
 
     def _motion_size(self):
-        edges = list(MOTION_BIN_EDGES_PX) + [None]
-        areas = {}
-        for area in self.areas:
-            pooled = self.pooled.get(area.name, [])
-            bins, *scores = ((torch.cat(column) for column in zip(*pooled)) if pooled else (torch.zeros(0),) * 5)
-            areas[area.name] = [
-                {'min_px': edges[b], 'max_px': edges[b + 1],
-                 **{name: median(values[bins == b]) for name, values in zip(self.PIXEL_SCORES[:4], scores)},
-                 'n_pixels': int((bins == b).sum())}
-                for b in range(len(edges) - 1)]
+        areas = {area.name: by_motion_size(self.pooled.get(area.name, []), self.PIXEL_SCORES[:4])
+                 for area in self.areas}
         return {'binned_by': "the size of RAFT's forward flow at the pixel, px (the motion the camera saw)",
                 'areas': areas}
 
@@ -376,14 +362,12 @@ class SlidingDiagnostic:
         if self.out_dir is None:
             return None
         texels, drift = self.texel_sliding(), self.texel_drift()
-        np.savez_compressed(Path(self.out_dir) / TEXELS_FILE, n_pairs=len(self.per_pair),
-                            **{k: v.numpy().astype(np.float32) for k, v in texels.items()},
-                            **{k: drift[k].numpy().astype(np.float32)
-                               for k in ('drift_mm', 'drift_size_mm', 'random_walk_mm')},
-                            drift_weight=drift['weight'].numpy().astype(np.float32),
-                            drift_n_pairs=drift['n_pairs'].numpy().astype(np.int16), cameras=np.array(drift['cameras']),
-                            uv_mask=self.uv_mask.cpu().numpy(),
-                            **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas})
+        arrays = {**{k: v.numpy().astype(np.float32) for k, v in texels.items()},
+                  **{k: drift[k].numpy().astype(np.float32) for k in ('drift_mm', 'drift_size_mm', 'random_walk_mm')},
+                  'drift_weight': drift['weight'].numpy().astype(np.float32),
+                  'drift_n_pairs': drift['n_pairs'].numpy().astype(np.int16)}
+        write_texel_arrays(Path(self.out_dir) / TEXELS_FILE, arrays, self.areas, drift['cameras'], len(self.per_pair),
+                           self.uv_mask)
         return TEXELS_FILE
 
     def _write_heatmap(self):

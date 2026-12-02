@@ -6,15 +6,14 @@ match/models/gsplat_renderer/motion.py). RAFT runs on the rendered video and is 
 near-opaque pixels away from motion edges, where the answer key is unambiguous. Errors are converted from pixels to
 mm with the rendered depth: at depth z a pixel spans z / fx mm.
 """
-import math
 from typing import Callable
 
 import torch
 import torch.nn.functional as tF
 
-from match.sequence_eval.frame_pairs import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, median,
-                                             render_answer_key)
-from match.sequence_eval.metrics import TexelRegion, summarize
+from match.sequence_eval.frame_pairs import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, by_motion_size,
+                                             median, model_renderer, motion_bin, render_answer_key, summarize_pairs)
+from match.sequence_eval.metrics import TexelRegion
 from match.utils import metric_util
 
 def _grow(mask, radius):
@@ -135,7 +134,7 @@ class RaftAccuracyCheck:
 
     def add_frame(self, ctx):
         if self.answer_key is None:
-            renderer = ctx.runner.get_unwrapped_model().gs_renderer
+            renderer = model_renderer(ctx)
             self.answer_key = lambda earlier, later, regions: render_answer_key(renderer, earlier, later, regions)
         current = MotionFrame.from_context(ctx)
         self.camera_ids = current.camera_ids
@@ -158,17 +157,15 @@ class RaftAccuracyCheck:
                  'motion_edges': opaque & ~motion_edges(key.flow, self.motion_edge_radius),
                  'exact_key': opaque & visible & ~flow_jumps(key.flow, self.jump_px, self.motion_edge_radius)}
         in_area = {a.name: key.regions[:, i:i + 1] >= REGION_WEIGHT_MIN for i, a in enumerate(self.areas)}
-        motion_bin = torch.bucketize(key.flow.norm(dim=1, keepdim=True),
-                                     torch.tensor(MOTION_BIN_EDGES_PX[1:], dtype=key.flow.dtype), right=True)
-        n_bins = len(MOTION_BIN_EDGES_PX)
+        bins = motion_bin(key.flow)
         for area, pixels in in_area.items():
-            opaque_bins = torch.bincount(motion_bin[opaque & pixels], minlength=n_bins)
+            opaque_bins = torch.bincount(bins[opaque & pixels], minlength=len(MOTION_BIN_EDGES_PX))
             self.opaque_per_bin[step, area] = self.opaque_per_bin.get((step, area), 0) + opaque_bins
             for name, mask in masks.items():
                 scored = mask & pixels
                 # float16 keeps the pooled errors of a 40-frame run in a few hundred MB
                 self.pooled.setdefault((step, name, area), []).append(
-                    (motion_bin[scored].to(torch.int8), error_px[scored].half(), error_mm[scored].half()))
+                    (bins[scored].to(torch.int8), error_px[scored].half(), error_mm[scored].half()))
         return {
             'previous_frame': earlier.frame_id,
             'n_opaque': {area: int((opaque & pixels).sum()) for area, pixels in in_area.items()},
@@ -186,36 +183,19 @@ class RaftAccuracyCheck:
         return self.capture_fps / median(torch.tensor(gaps, dtype=torch.float64)) if gaps else None
 
     def _summary(self, per_pair):
-        summary = {}
-        for name in self.masks:
-            summary[name] = {}
-            for area in self.areas:
-                pairs = {f: p['masks'][name][area.name] for f, p in per_pair.items()}
-
-                def median_over_pairs(key):
-                    return median(torch.tensor([s[key] for s in pairs.values() if math.isfinite(s[key])]))
-
-                summary[name][area.name] = {
-                    'median_px': median_over_pairs('median_px'), 'median_mm': median_over_pairs('median_mm'),
-                    'n_pairs': sum(math.isfinite(s['median_mm']) for s in pairs.values()),
-                    'worst_pairs': summarize({f: s['median_mm'] for f, s in pairs.items()},
-                                             higher_is_better=False)['worst_frames']}
-        return summary
+        return {name: {area.name: summarize_pairs({f: p['masks'][name][area.name] for f, p in per_pair.items()},
+                                                  ('median_px', 'median_mm'), by='median_mm')
+                       for area in self.areas}
+                for name in self.masks}
 
     def _motion_size(self, step):
-        edges = list(MOTION_BIN_EDGES_PX) + [None]
         breakdown = {}
         for name in self.masks:
             breakdown[name] = {}
             for area in self.areas:
-                pooled = self.pooled.get((step, name, area.name), [])
-                bins, px, mm = (torch.cat(column) for column in zip(*pooled)) if pooled else (torch.zeros(0),) * 3
-                opaque = self.opaque_per_bin.get((step, area.name), torch.zeros(len(edges) - 1, dtype=torch.long))
-                breakdown[name][area.name] = [
-                    {'min_px': edges[b], 'max_px': edges[b + 1], 'median_px': median(px[bins == b]),
-                     'median_mm': median(mm[bins == b]), 'n_pixels': int((bins == b).sum()),
-                     'n_opaque': int(opaque[b])}
-                    for b in range(len(edges) - 1)]
+                bins = by_motion_size(self.pooled.get((step, name, area.name), []), ('median_px', 'median_mm'))
+                opaque = self.opaque_per_bin.get((step, area.name), torch.zeros(len(bins), dtype=torch.long))
+                breakdown[name][area.name] = [dict(b, n_opaque=int(opaque[i])) for i, b in enumerate(bins)]
         return breakdown
 
     def gate(self) -> dict:

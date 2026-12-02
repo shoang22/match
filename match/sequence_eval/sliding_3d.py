@@ -23,8 +23,9 @@ import torch
 
 from match.models.gsplat_renderer.motion import drawn_xyz
 from match.sequence_eval import uv_maps
-from match.sequence_eval.frame_pairs import median
-from match.sequence_eval.metrics import TexelRegion, summarize
+from match.sequence_eval.frame_pairs import (median, model_renderer, model_uv_mask, n_texels, summarize_pairs,
+                                             write_texel_arrays)
+from match.sequence_eval.metrics import TexelRegion
 from match.utils import metric_util, scene_flow_util
 from match.utils.math_util import MM_PER_WORLD_UNIT
 
@@ -129,13 +130,13 @@ class Sliding3D:
 
     def add_frame(self, ctx):
         if self.uv_mask is None and self.out_dir is not None:
-            self.uv_mask = ctx.runner.get_unwrapped_model().uv_grid_mask[..., 0].cpu()
+            self.uv_mask = model_uv_mask(ctx)
         current = InputFrame.from_context(ctx)
         if self.visibility is not None:
             current.visible = self.visibility(current).cpu()
         else:
             current.visible = scene_flow_util.rendered_visibility(
-                ctx.runner.get_unwrapped_model().gs_renderer, ctx.gaussians, current.cameras,
+                model_renderer(ctx), ctx.gaussians, current.cameras,
                 *current.images.shape[-2:], **VISIBILITY)
         if self.previous is not None:
             self.per_pair[current.frame_id] = self._score_pair(self.previous, current)
@@ -203,8 +204,7 @@ class Sliding3D:
         mean confidence; 'difference_mm', the confidence-weighted mean 3D difference (nan where never triangulated)."""
         n_pairs = max(len(self.per_pair), 1)
         if self.texel_sums is None:
-            n_texels = self.areas[0].texels.numel() if self.areas else 0
-            empty = torch.zeros(n_texels, dtype=torch.float64)
+            empty = torch.zeros(n_texels(self.areas), dtype=torch.float64)
             return {'agreeing_cameras': empty, 'triangulated_fraction': empty, 'confidence': empty,
                     'difference_mm': empty + math.nan}
         agreeing, triangulated, confidence, weighted = self.texel_sums.unbind(1)
@@ -216,8 +216,7 @@ class Sliding3D:
         summary = {}
         for area in self.areas:
             pairs = {f: p['areas'][area.name] for f, p in self.per_pair.items()}
-            entry = {name: median(torch.tensor([s[name] for s in pairs.values() if math.isfinite(s[name])]))
-                     for name in self.PAIR_MEDIANS}
+            entry = summarize_pairs(pairs, self.PAIR_MEDIANS, by='difference_mm')
             if self.texel_sums is None:
                 entry['texel_difference_mm'] = math.nan
             else:
@@ -226,9 +225,6 @@ class Sliding3D:
             for name in ('agreeing_cameras', 'triangulated_fraction'):
                 values = [s[name] for s in pairs.values() if math.isfinite(s[name])]
                 entry[name] = sum(values) / len(values) if values else math.nan
-            entry['n_pairs'] = sum(math.isfinite(s['difference_mm']) for s in pairs.values())
-            entry['worst_pairs'] = summarize({f: s['difference_mm'] for f, s in pairs.items()},
-                                             higher_is_better=False)['worst_frames']
             summary[area.name] = entry
         return summary
 
@@ -237,11 +233,8 @@ class Sliding3D:
             return {'texels': None, 'agreeing_cameras_map': None, 'difference_map': None}
         out_dir = Path(self.out_dir)
         texels = self.texel_triangulation()
-        np.savez_compressed(out_dir / TEXELS_FILE, n_pairs=len(self.per_pair),
-                            **{k: v.numpy().astype(np.float32) for k, v in texels.items()},
-                            **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas},
-                            cameras=np.array(self.camera_ids),
-                            **({} if self.uv_mask is None else {'uv_mask': self.uv_mask.cpu().numpy()}))
+        write_texel_arrays(out_dir / TEXELS_FILE, {k: v.numpy().astype(np.float32) for k, v in texels.items()},
+                           self.areas, self.camera_ids, len(self.per_pair), self.uv_mask)
         files = {'texels': TEXELS_FILE, 'agreeing_cameras_map': None, 'difference_map': None}
         if self.uv_mask is not None:
             write_maps(out_dir, self.uv_mask, texels, len(self.camera_ids),

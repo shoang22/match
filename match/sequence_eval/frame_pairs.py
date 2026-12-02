@@ -10,10 +10,12 @@ import math
 from dataclasses import dataclass
 from typing import NamedTuple
 
+import numpy as np
 import torch
 
 from match.models.gsplat_renderer.motion import MotionTarget, render_motion
 from match.sequence_eval.context import FrameContext
+from match.sequence_eval.metrics import TexelRegion, summarize
 from match.utils.math_util import MM_PER_WORLD_UNIT
 from match.utils.scene_flow_util import Cameras
 
@@ -102,3 +104,56 @@ def median(x):
 # Where the lips are: the face areas come from the template's vertex groups, and the lips are not their own group.
 LIPS = ("The lips are in 'skin' (vertex group fitting_region_skin). The template's 'mouth' vertex group is only the "
         "inner lip line and the faces spanning the mouth opening, so 'mouth' scores what shows between the lips.")
+
+
+def model_renderer(ctx: FrameContext):
+    """The run's Gaussian renderer, the collectors' default for rendering MATCH's frames."""
+    return ctx.runner.get_unwrapped_model().gs_renderer
+
+
+def model_uv_mask(ctx: FrameContext) -> torch.Tensor:
+    """(uv_res, uv_res) bool on the CPU: the masked texels' cells of the run's UV grid (MatchModel.uv_grid_mask)."""
+    return ctx.runner.get_unwrapped_model().uv_grid_mask[..., 0].cpu()
+
+
+def n_texels(areas: list[TexelRegion]) -> int:
+    """The number of masked texels, from the face areas' masks (0 without areas)."""
+    return areas[0].texels.numel() if areas else 0
+
+
+def summarize_pairs(per_pair: dict, names, by: str) -> dict:
+    """Scores per pair {frame_id: {name: value}} summarised over the pairs: each name's median over the pairs where it
+    is finite, 'n_pairs': the pairs where `by` is finite, and 'worst_pairs': the highest `by` first, as summarize()."""
+    summary = {name: median(torch.tensor([s[name] for s in per_pair.values() if math.isfinite(s[name])]))
+               for name in names}
+    summary['n_pairs'] = sum(math.isfinite(s[by]) for s in per_pair.values())
+    summary['worst_pairs'] = summarize({f: s[by] for f, s in per_pair.items()}, higher_is_better=False)['worst_frames']
+    return summary
+
+
+def motion_bin(flow: torch.Tensor) -> torch.Tensor:
+    """(V, 1, H, W) long: each pixel's bin of MOTION_BIN_EDGES_PX by the size of flow (V, 2, H, W) in px."""
+    return torch.bucketize(flow.norm(dim=1, keepdim=True),
+                           torch.tensor(MOTION_BIN_EDGES_PX[1:], dtype=flow.dtype), right=True)
+
+
+def by_motion_size(pooled: list, names) -> list:
+    """pooled: per pair, the scored pixels' (motion bin, then one value per name). Per bin of MOTION_BIN_EDGES_PX:
+    {'min_px', 'max_px' (None for the open last bin), name: the median of the bin's values, 'n_pixels'}."""
+    edges = list(MOTION_BIN_EDGES_PX) + [None]
+    bins, *values = ((torch.cat(column) for column in zip(*pooled)) if pooled
+                     else (torch.zeros(0),) * (len(names) + 1))
+    return [{'min_px': edges[b], 'max_px': edges[b + 1],
+             **{name: median(v[bins == b]) for name, v in zip(names, values)},
+             'n_pixels': int((bins == b).sum())}
+            for b in range(len(edges) - 1)]
+
+
+def write_texel_arrays(path, arrays: dict, areas: list[TexelRegion], camera_ids: list, n_pairs: int,
+                       uv_mask: torch.Tensor = None):
+    """Writes per-texel arrays {name: numpy array} (masked texel order) into an .npz file at path, with the number of
+    pairs ('n_pairs'), the camera IDs ('cameras'), each area's texels ('area_<name>') and, if given, the UV grid's
+    mask ('uv_mask')."""
+    np.savez_compressed(path, n_pairs=n_pairs, **arrays, cameras=np.array(camera_ids),
+                        **{f'area_{a.name}': a.texels.cpu().numpy() for a in areas},
+                        **({} if uv_mask is None else {'uv_mask': uv_mask.cpu().numpy()}))
