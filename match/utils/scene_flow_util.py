@@ -36,8 +36,8 @@ class Cameras(NamedTuple):
 class SceneFlow(NamedTuple):
     motion: Tensor       # (N, 3) motion from frame t to t+1; zero wherever confidence is zero
     confidence: Tensor   # (N,) in [0, 1]; zero below `min_inliers` agreeing cameras
-    inliers: Tensor      # (V, N) bool, the cameras the motion was solved from
-    residual_px: Tensor  # (N,) RMS reprojection error over the inlier cameras, in pixels
+    inliers: Tensor      # (V, N) bool, the agreeing cameras: those the motion was solved from
+    residual_px: Tensor  # (N,) RMS reprojection error over the agreeing cameras, in pixels
 
 
 class _Projection(NamedTuple):
@@ -133,7 +133,7 @@ def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Camer
     targets = start.pixels + _sample(flow, start.pixels)
 
     # Each position drops at most one camera per pass and, once it drops none, keeps its solution, so V + 1
-    # passes always end on a solve from the final inliers.
+    # passes always end on a solve from the final agreeing cameras.
     for _ in range(inliers.shape[0] + 1):
         motion, residual = _solve_motion(points, next_cameras, targets, inliers.to(dtype), height, width,
                                          iterations)
