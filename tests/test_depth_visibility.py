@@ -1,7 +1,6 @@
 """Which cameras see which texels, by comparing each texel's depth with a depth render (spec #47, ticket #55).
 
-The sliding diagnostic's 3D view and the scene-flow target build from pretrained MATCH both leave a camera out of a
-texel's triangulation when the camera doesn't see it. Visibility comes from the texel's depth against a depth render
+The sliding diagnostic's 3D view leaves a camera out of a texel's triangulation when the camera doesn't see it. Visibility comes from the texel's depth against a depth render
 of the same model from that camera.
 """
 import pytest
