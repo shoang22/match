@@ -21,6 +21,7 @@ from typing import Callable
 import numpy as np
 import torch
 
+from match.models.gsplat_renderer.motion import drawn_xyz
 from match.sequence_eval import uv_maps
 from match.sequence_eval.frame_pairs import median
 from match.sequence_eval.metrics import TexelRegion, summarize
@@ -55,11 +56,8 @@ class InputFrame:
     @classmethod
     def from_context(cls, ctx):
         batch = ctx.batch
-        xyz = ctx.gaussians['xyz']
-        if 'offset' in ctx.gaussians:
-            xyz = xyz + ctx.gaussians['offset']
         return cls(frame_id=ctx.frame_id, cameras=[str(c) for c in batch['camera'][0].tolist()],
-                   xyz=xyz[0, 0, :, :, 0].T.detach().float().cpu(),
+                   xyz=drawn_xyz(ctx.gaussians)[0, 0, :, :, 0].T.detach().float().cpu(),
                    C2W=batch['C2W'][0].detach().float().cpu(), fxfycxcy=batch['fxfycxcy'][0].detach().float().cpu(),
                    images=batch['image'][0].detach().float().cpu(), masks=batch['mask'][0].detach().float().cpu())
 

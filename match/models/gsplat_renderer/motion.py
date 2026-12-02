@@ -21,6 +21,8 @@ from typing import NamedTuple, Sequence
 import torch
 from torch import Tensor
 
+from match.utils.scene_flow_util import Cameras, project
+
 
 class MotionTarget(NamedTuple):
     """The frame a texel's motion goes to: its positions there and that frame's cameras."""
@@ -35,19 +37,20 @@ def project_to_pixels(points: Tensor, C2W: Tensor, fxfycxcy: Tensor, height: int
     Returns (pixels (B, V, 2, H, W), depth (B, V, 1, H, W)): pixel coordinates (x, y) in the renderer's convention
     (the top-left pixel's centre is (0.5, 0.5)) and the camera-space z, in world units. Points at z <= 0 project to 0.
     """
+    B, V = points.shape[:2]
     with torch.autocast(points.device.type, enabled=False):
-        points = points.float()
-        W2C = torch.linalg.inv(C2W.float())  # (B, V, 4, 4)
-        R, t = W2C[..., :3, :3], W2C[..., :3, 3]
-        cam = torch.einsum('bvij,bvjhw->bvihw', R, points) + t[..., None, None]
+        per_view = points.float().flatten(3).transpose(-1, -2).flatten(0, 1)  # (B V, H W, 3)
+        pixels, cam = project(per_view, Cameras(C2W.float().flatten(0, 1), fxfycxcy.float().flatten(0, 1)),
+                              height, width)
+        pixels, cam = (x.transpose(-1, -2).unflatten(0, (B, V)).unflatten(-1, (height, width)) for x in (pixels, cam))
         z = cam[:, :, 2:3]
-        safe_z = torch.where(z > 0, z, torch.ones_like(z))
-        fxfycxcy = fxfycxcy.float()
-        scale = torch.tensor([width, height], device=points.device, dtype=points.dtype)
-        focal = (fxfycxcy[..., :2] * scale)[..., None, None]  # (B, V, 2, 1, 1)
-        centre = (fxfycxcy[..., 2:] * scale)[..., None, None]
-        pixels = torch.where(z > 0, focal * cam[:, :, :2] / safe_z + centre, torch.zeros_like(cam[:, :, :2]))
+        pixels = torch.where(z > 0, pixels, torch.zeros_like(pixels))
     return pixels, z
+
+
+def drawn_xyz(gaussians: dict) -> Tensor:
+    """The Gaussians' positions as the renderer draws them: 'xyz' plus 'offset' where there is one."""
+    return gaussians['xyz'] + gaussians['offset'] if 'offset' in gaussians else gaussians['xyz']
 
 
 def render_motion(renderer, gaussians: dict, C2W: Tensor, fxfycxcy: Tensor, height: int, width: int,
@@ -66,8 +69,7 @@ def render_motion(renderer, gaussians: dict, C2W: Tensor, fxfycxcy: Tensor, heig
       'flow': one (B, V, 2, H, W) per target, in pixels (dx, dy) on frame t's pixels, 0 where no texel is drawn;
       'depth': (B, V, 1, H, W) camera-space z of X_t(p) in world units, 0 where no texel is drawn.
     """
-    xyz = gaussians['xyz'] + gaussians.get('offset', torch.zeros_like(gaussians['xyz']))  # as the renderer draws it
-    channels = [xyz] + [target.xyz for target in targets] + ([features] if features is not None else [])
+    channels = [drawn_xyz(gaussians)] + [target.xyz for target in targets] + ([features] if features is not None else [])
     out = renderer.render(gaussians, C2W, fxfycxcy, height, width, bg_color=bg_color,
                           features=torch.cat(channels, dim=2))
     blended = out.pop('features')
