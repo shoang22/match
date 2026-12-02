@@ -30,6 +30,23 @@ DRIFT_METRIC = ("Accumulated drift is our own metric, not one from the literatur
                 "mean over the area's texels of each texel's drift size; random_walk_mm is what a random walk of the "
                 "same per-pair steps would reach on average, so drift_over_random_walk is about 1 for noise and up to "
                 "sqrt(n_pairs) for steady creep.")
+GO_AREA = 'skin'
+GO_FACTOR = 1.5
+GO_CONDITION = (f"Go (build the training losses) if the {GO_AREA} end-point error is at least {GO_FACTOR}x RAFT's noise "
+                "floor, or if the heatmap shows a clear hotspot of sliding (spec #47, stage 2).")
+NOISE_FLOORS = {
+    'round_trip': "RAFT's forward-backward round-trip error on the real footage: the spec's noise floor. A lower bound: "
+                  "an error the two directions share (e.g. both too short) doesn't show.",
+    'raft_accuracy_check': "RAFT's error against the exact motion on MATCH's rendered video of the same frames and "
+                           "held-out cameras: the RAFT accuracy check's gate number (raft_check.gate, stage 1).",
+}
+VERDICT_REASON = {
+    'raft_accuracy_check': "RAFT's error measured against the exact motion is the error the end-point error actually "
+                           "contains; the round trip hides the part of it both directions share, so on its own it "
+                           "would read flow noise as sliding.",
+    'round_trip': "The RAFT accuracy check didn't run with this evaluation, so only the round-trip floor is known; it "
+                  "is a lower bound, so a go on it alone is optimistic.",
+}
 
 
 def credit_to_texels(renderer, frame: MotionFrame, values: torch.Tensor, device='cuda') -> torch.Tensor:
@@ -82,6 +99,9 @@ class SlidingDiagnostic:
       texel_drift(), with the UV grid's mask 'uv_mask') and their UV heatmap (HEATMAP_FILE).
     uv_mask: (uv_res, uv_res) bool, the texels' cells of the UV grid (MatchModel.uv_grid_mask[..., 0]); default: the
       model's (ctx.runner), when out_dir is set.
+    raft_error: () -> {'median_mm', 'median_px'}, RAFT's own error measured against the exact motion by the RAFT
+      accuracy check of the same run (RaftAccuracyCheck.gate), the noise floor the go condition is judged against;
+      None if the check doesn't run, and the go condition falls back on the round-trip floor.
     heatmap_neighbourhood, heatmap_min_weight: the heatmap shows, at each texel, the credit-weighted mean over the
       heatmap_neighbourhood x heatmap_neighbourhood texels around it in the UV grid (a held-out pixel covers several
       texels of the 1024 x 1024 grid, so single texels are noisy and many get no credit), and no data where those
@@ -114,6 +134,17 @@ class SlidingDiagnostic:
                                                     'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'n_pixels'}]}}:
         by the size of RAFT's forward flow (MOTION_BIN_EDGES_PX), medians of the scored pixels pooled over all pairs
       'texels_file', 'heatmap_file': TEXELS_FILE and HEATMAP_FILE in out_dir, or None
+      'go_condition': {'condition': GO_CONDITION, 'area': GO_AREA, 'factor': GO_FACTOR,
+                       'epe_mm': the area's summary epe_mm,
+                       'noise_floors': {'round_trip', 'raft_accuracy_check' (None without raft_error):
+                                        {'noise_floor_mm', 'noise_floor_px', 'epe_over_noise_floor',
+                                         'met': epe_over_noise_floor >= factor, 'what'}},
+                       'verdict_uses': the noise floor the verdict is judged against ('raft_accuracy_check' when it
+                                       ran, else 'round_trip'), 'reason',
+                       'error_condition_met',
+                       'hotspot': {'clear_hotspot': None (a researcher's judgement from the heatmap, not computed),
+                                   'heatmap_file'},
+                       'go': True if error_condition_met, else None: it then rests on the hotspot judgement}
     """
 
     PIXEL_SCORES = ('epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'noise_floor_unchecked_px',
@@ -122,8 +153,9 @@ class SlidingDiagnostic:
     def __init__(self, areas: list[TexelRegion], opacity_min: float = metric_util.RELIABILITY['opacity_min'],
                  motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
                  out_dir=None, uv_mask: torch.Tensor = None, heatmap_neighbourhood: int = 9,
-                 heatmap_min_weight: float = 1.0):
+                 heatmap_min_weight: float = 1.0, raft_error: Callable = None):
         self.areas = areas
+        self.raft_error = raft_error
         self.opacity_min = opacity_min
         self.motion = motion
         self.credit = credit
@@ -373,13 +405,42 @@ class SlidingDiagnostic:
                                 f'credit-weighted mean over {n} x {n} texels')
         return HEATMAP_FILE
 
+    def _go_condition(self, summary, heatmap_file):
+        """Whether the area's end-point error is at least GO_FACTOR times RAFT's noise floor, judged against RAFT's
+        measured error when the RAFT accuracy check ran (see VERDICT_REASON), with the round-trip floor next to it."""
+        area = summary.get(GO_AREA, {})
+        epe_mm = area.get('epe_mm', math.nan)
+
+        def against(noise_floor_mm, noise_floor_px, what):
+            ratio = epe_mm / noise_floor_mm if noise_floor_mm > 0 else math.nan
+            return {'noise_floor_mm': noise_floor_mm, 'noise_floor_px': noise_floor_px, 'epe_over_noise_floor': ratio,
+                    'met': bool(ratio >= GO_FACTOR), 'what': what}
+
+        floors = {'round_trip': against(area.get('noise_floor_mm', math.nan), area.get('noise_floor_px', math.nan),
+                                        NOISE_FLOORS['round_trip']),
+                  'raft_accuracy_check': None}
+        if self.raft_error is not None:
+            measured = self.raft_error()
+            floors['raft_accuracy_check'] = against(measured['median_mm'], measured['median_px'],
+                                                    NOISE_FLOORS['raft_accuracy_check'])
+        uses = 'raft_accuracy_check' if floors['raft_accuracy_check'] is not None else 'round_trip'
+        met = floors[uses]['met']
+        return {'condition': GO_CONDITION, 'area': GO_AREA, 'factor': GO_FACTOR, 'epe_mm': epe_mm,
+                'noise_floors': floors, 'verdict_uses': uses, 'reason': VERDICT_REASON[uses],
+                'error_condition_met': met,
+                'hotspot': {'clear_hotspot': None, 'heatmap_file': heatmap_file,
+                            'note': "A researcher's judgement from the heatmap (and the 3D view's maps), not computed."},
+                'go': True if met else None}
+
     def finish(self):
+        summary, heatmap_file = self._summary(), self._write_heatmap()
         return {'sliding': {
             'units': "px and mm (px converted with MATCH's rendered depth)",
             'cameras': self.cameras, 'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS,
             'mask': {**metric_util.RELIABILITY, 'opacity_min': self.opacity_min,
                      'region_weight_min': REGION_WEIGHT_MIN},
-            'per_pair': self.per_pair, 'summary': self._summary(), 'drift': self._drift_summary(),
+            'per_pair': self.per_pair, 'summary': summary, 'drift': self._drift_summary(),
             'motion_size': self._motion_size(),
-            'texels_file': self._write_texels(), 'heatmap_file': self._write_heatmap(),
+            'texels_file': self._write_texels(), 'heatmap_file': heatmap_file,
+            'go_condition': self._go_condition(summary, heatmap_file),
         }}

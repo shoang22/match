@@ -123,7 +123,8 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
     sliding: also run the sliding diagnostic (match/sequence_eval/sliding.py, metrics.json's 'sliding' section, and
       the per-texel sliding in out_dir/sliding_texels.npz): MATCH's rendered motion against RAFT on the held-out
       cameras' real footage, per pair, face area and texel. Off by default: per pair it adds two renders and
-      RAFT-large on the CPU both ways per held-out camera.
+      RAFT-large on the CPU both ways per held-out camera. Its go condition (stage 2's gate) is judged against
+      RAFT's error measured by the RAFT accuracy check when raft_check is on too, else against RAFT's round trip.
     sliding_3d: also run the sliding diagnostic's 3D view (match/sequence_eval/sliding_3d.py, metrics.json's
       'sliding_3d' section, per-texel arrays and UV maps of the agreeing cameras and the 3D difference in out_dir):
       each texel's motion triangulated from the 12 input cameras' RAFT flow against MATCH's 3D motion. Off by default:
@@ -135,16 +136,19 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
     collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
     if correspondence is not None:
         collectors.append(correspondence)
+    check = None
     if raft_check:
         if not plan.heldout_camera_ids:
             raise ValueError('The RAFT accuracy check scores the rendered video of the held-out cameras; this run has '
                              'no held-out cameras')
-        collectors.append(flow_check.RaftAccuracyCheck(areas or [], gate_area='skin', capture_fps=capture_fps))
+        check = flow_check.RaftAccuracyCheck(areas or [], gate_area='skin', capture_fps=capture_fps)
+        collectors.append(check)
     if sliding:
         if not plan.heldout_camera_ids:
             raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; this run '
                              'has no held-out cameras')
-        collectors.append(seq_sliding.SlidingDiagnostic(areas or [], out_dir=out_dir))
+        collectors.append(seq_sliding.SlidingDiagnostic(areas or [], out_dir=out_dir,
+                                                        raft_error=check.gate if check else None))
     if sliding_3d:
         collectors.append(seq_sliding_3d.Sliding3D(areas or [], out_dir=out_dir))
     return collectors
