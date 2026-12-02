@@ -4,7 +4,7 @@
 # (7.5 fps) and each of the 3 held-out cameras, the render of the earlier frame also draws every texel's motion into the later
 # frame (MATCH's rendered motion) and the face area of each pixel; RAFT-large runs on the real footage both ways (on the CPU).
 # The section has, per pair and face area (skin, eyes, mouth, ears: FACE_AREAS in the script; the lips are in skin), the median
-# end-point error between MATCH's motion and RAFT's forward flow and RAFT's round-trip error (its noise floor), in px and mm
+# end-point error between MATCH's motion and RAFT's forward flow and RAFT's round-trip error (the round-trip floor), in px and mm
 # (converted with MATCH's rendered depth), on the pixels metric_util.flow_reliability_mask keeps; and the credit-weighted means
 # of each texel's error. The section also has each area's accumulated drift (#54, our own metric) and a breakdown by motion
 # size. OUT_DIR/sliding_texels.npz has the per-texel sliding and drift (masked texel order, see MatchModel.uv_grid_mask) and

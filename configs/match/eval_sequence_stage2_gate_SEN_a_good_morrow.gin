@@ -3,7 +3,7 @@
 # TCE049's SEN_a_good_morrow_to_you_my_boy segment.
 #   - 'raft_check' (configs/match/eval_sequence_raft_check_SEN_a_good_morrow.gin): RAFT's error against the exact motion on
 #     MATCH's rendered video of the 3 held-out cameras, which the go condition uses as RAFT's noise floor;
-#   - 'sliding' (configs/match/eval_sequence_sliding_SEN_a_good_morrow.gin): end-point error, round-trip noise floor,
+#   - 'sliding' (configs/match/eval_sequence_sliding_SEN_a_good_morrow.gin): end-point error, round-trip floor,
 #     accumulated drift, motion-size breakdown, per-area numbers and the UV heatmap (OUT_DIR/sliding_heatmap.png), and
 #     'sliding.go_condition': the skin end-point error against 1.5x both noise floors, judged against the RAFT check's;
 #   - 'sliding_3d' (configs/match/eval_sequence_sliding_3d_SEN_a_good_morrow.gin): the 12 input cameras' flow triangulated

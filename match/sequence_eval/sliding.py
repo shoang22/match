@@ -3,10 +3,10 @@
 For each pair of consecutive source frames and each held-out camera, MATCH's rendered motion (each pixel's texel
 motion from the earlier frame to the later one, render_answer_key in frame_pairs.py, the RAFT accuracy check's answer
 key) is compared with RAFT's optical flow on the real footage, as end-point error. RAFT's own error from the
-forward-backward round trip is reported next to it as the noise floor: end-point error near that floor is flow
-noise, not sliding. Only pixels where the flow is reliable are scored (metric_util.flow_reliability_mask). Each
-pixel's error is credited back to the texels that drew it, weighted by their blending weights, which gives a
-sliding per texel and one average per face area.
+forward-backward round trip is reported next to it as the round-trip floor, one estimate of RAFT's noise floor
+(GLOSSARY.md): end-point error near that floor is flow noise, not sliding. Only pixels where the flow is reliable are
+scored (metric_util.flow_reliability_mask). Each pixel's error is credited back to the texels that drew it, weighted
+by their blending weights, which gives a sliding per texel and one average per face area.
 """
 import math
 from pathlib import Path
@@ -36,7 +36,7 @@ GO_FACTOR = 1.5
 GO_CONDITION = (f"Go (build the training losses) if the {GO_AREA} end-point error is at least {GO_FACTOR}x RAFT's noise "
                 "floor, or if the heatmap shows a clear hotspot of sliding (spec #47, stage 2).")
 NOISE_FLOORS = {
-    'round_trip': "RAFT's forward-backward round-trip error on the real footage: the spec's noise floor. A lower bound: "
+    'round_trip': "The round-trip floor: RAFT's forward-backward round-trip error on the real footage. A lower bound: "
                   "an error the two directions share (e.g. both too short) doesn't show.",
     'raft_accuracy_check': "RAFT's error against the exact motion on MATCH's rendered video of the same frames and "
                            "held-out cameras: the RAFT accuracy check's gate number (raft_check.gate, stage 1).",
@@ -74,11 +74,12 @@ class SlidingDiagnostic:
 
     For each pair of consecutive frames (t-1, t) and each held-out camera, on frame t-1's pixels:
       - end-point error: |MATCH's motion - RAFT's forward flow| in px; mm with MATCH's rendered depth z: px * z / fx;
-      - noise floor: RAFT's round-trip error |forward(p) + backward(p + forward(p))| (metric_util.round_trip_error),
+      - round-trip floor: RAFT's round-trip error |forward(p) + backward(p + forward(p))|
+        (metric_util.round_trip_error),
         in px and mm likewise. It is the sum of two flows' errors, so for independent errors in the two directions it
         is about sqrt(2) times one flow's error, and an error both directions share (e.g. both too short) doesn't
         show. The forward-backward test of the reliability mask caps it (at about 0.7 px for small motion), so
-        'noise_floor_unchecked_*' also gives it on the pixels that pass every other part of the mask.
+        'round_trip_floor_unchecked_*' also gives it on the pixels that pass every other part of the mask.
         It is a lower bound: on TCE049's skin it is 0.11 px, while the RAFT accuracy check (flow_check.py) measured
         RAFT's error on MATCH's rendered video of the same segment at 0.75 px.
     Scored pixels pass metric_util.flow_reliability_mask: RAFT's forward-backward test, not on a motion boundary of
@@ -117,23 +118,25 @@ class SlidingDiagnostic:
       'units', 'cameras', 'areas': {area: n_texels}, 'lips', 'mask': the reliability mask's thresholds
       'per_pair': {frame_id: {'previous_frame',
                               'n_pixels_kept': {mask part | 'all': pixels passing it, all cameras},
-                              'areas': {area: {'epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm': medians of
-                                               the scored pixels of all cameras,
-                                               'noise_floor_unchecked_px', 'noise_floor_unchecked_mm',
+                              'areas': {area: {'epe_px', 'epe_mm', 'round_trip_floor_px', 'round_trip_floor_mm':
+                                               medians of the scored pixels of all cameras,
+                                               'round_trip_floor_unchecked_px', 'round_trip_floor_unchecked_mm',
                                                'n_pixels': scored, 'n_opaque': near-opaque before the mask,
-                                               'texel_epe_mm', 'texel_noise_floor_mm': credit-weighted means}}}}
+                                               'texel_epe_mm', 'texel_round_trip_floor_mm': credit-weighted means}}}}
         keyed by the later frame of each pair
-      'summary': {area: {'epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'noise_floor_unchecked_px',
-                         'noise_floor_unchecked_mm': medians over pairs of the per-pair medians,
-                         'epe_over_noise_floor': epe_mm / noise_floor_mm,
-                         'texel_epe_mm', 'texel_noise_floor_mm': credit-weighted means over all pairs,
+      'summary': {area: {'epe_px', 'epe_mm', 'round_trip_floor_px', 'round_trip_floor_mm',
+                         'round_trip_floor_unchecked_px', 'round_trip_floor_unchecked_mm': medians over pairs of the
+                         per-pair medians,
+                         'epe_over_round_trip_floor': epe_mm / round_trip_floor_mm,
+                         'texel_epe_mm', 'texel_round_trip_floor_mm': credit-weighted means over all pairs,
                          'n_texels_scored': texels with any credit, 'n_pairs', 'worst_pairs' (by epe_mm)}}
       'drift': {'metric': DRIFT_METRIC, which says it is our own,
                 'summary': {area: {'drift_mm', 'random_walk_mm': credit-weighted means over the area's texels of
                                    texel_drift()'s 'drift_size_mm' and 'random_walk_mm', 'drift_over_random_walk',
                                    'n_texels': texels with any credit}}}
       'motion_size': {'binned_by', 'areas': {area: [{'min_px', 'max_px' (None for the open last bin), 'epe_px',
-                                                    'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'n_pixels'}]}}:
+                                                    'epe_mm', 'round_trip_floor_px', 'round_trip_floor_mm',
+                                                    'n_pixels'}]}}:
         by the size of RAFT's forward flow (MOTION_BIN_EDGES_PX), medians of the scored pixels pooled over all pairs
       'texels_file', 'heatmap_file': TEXELS_FILE and HEATMAP_FILE in out_dir, or None
       'go_condition': {'condition': GO_CONDITION, 'area': GO_AREA, 'factor': GO_FACTOR,
@@ -149,8 +152,9 @@ class SlidingDiagnostic:
                        'go': True if error_condition_met, else None: it then rests on the hotspot judgement}
     """
 
-    PIXEL_SCORES = ('epe_px', 'epe_mm', 'noise_floor_px', 'noise_floor_mm', 'noise_floor_unchecked_px',
-                    'noise_floor_unchecked_mm')
+    # the per-pixel scores pooled over pairs for the motion-size breakdown, and all of them
+    POOLED_SCORES = ('epe_px', 'epe_mm', 'round_trip_floor_px', 'round_trip_floor_mm')
+    PIXEL_SCORES = POOLED_SCORES + ('round_trip_floor_unchecked_px', 'round_trip_floor_unchecked_mm')
 
     def __init__(self, areas: list[TexelRegion], opacity_min: float = metric_util.RELIABILITY['opacity_min'],
                  motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
@@ -169,12 +173,12 @@ class SlidingDiagnostic:
         self.previous = None
         self.camera_ids = []
         self.per_pair = {}
-        # per texel, over all pairs: credited weight, and credited end-point error and noise floor in mm
+        # per texel, over all pairs: credited weight, and credited end-point error and round-trip floor in mm
         self.texel_sums = None
         # per texel and camera, over all pairs: the sum of signed differences (mm, x and y), of their squared sizes,
         # the credited weight and the number of pairs credited (see texel_drift())
         self.drift_sums = self.drift_squares = self.drift_weight = self.drift_pairs = None
-        # area -> the scored pixels' (motion bin, *PIXEL_SCORES[:4]) per pair, for the motion-size breakdown
+        # area -> the scored pixels' (motion bin, *POOLED_SCORES) per pair, for the motion-size breakdown
         self.pooled = {}
 
     def add_frame(self, ctx):
@@ -201,13 +205,13 @@ class SlidingDiagnostic:
         backward = self.flow_estimator(later.real, earlier.real)
         mm_per_px = motion.depth_mm / earlier.fx_px[:, None, None, None]
         epe_px = (motion.flow - forward).norm(dim=1, keepdim=True)
-        noise_px = metric_util.round_trip_error(forward, backward)
+        round_trip_px = metric_util.round_trip_error(forward, backward)
         pixel_scores = {'epe_px': epe_px, 'epe_mm': epe_px * mm_per_px,
-                        'noise_floor_px': noise_px, 'noise_floor_mm': noise_px * mm_per_px}
+                        'round_trip_floor_px': round_trip_px, 'round_trip_floor_mm': round_trip_px * mm_per_px}
 
         reliability = (forward, backward, earlier.masks, later.masks, motion.alpha, self.opacity_min)
         scored = metric_util.flow_reliability_mask(*reliability)
-        # the parts, to count what each keeps and to give the noise floor without the forward-backward test's cap
+        # the parts, to count what each keeps and to give the round-trip floor without the forward-backward test's cap
         parts = metric_util.flow_reliability_parts(*reliability)
         unchecked = parts['off_boundary'] & parts['foreground'] & parts['near_opaque']
 
@@ -215,7 +219,7 @@ class SlidingDiagnostic:
             return torch.where(scored, x, 0.0)
 
         credited = self.credit(earlier, torch.cat([scored.float(), where_scored(pixel_scores['epe_mm']),
-                                                   where_scored(pixel_scores['noise_floor_mm']),
+                                                   where_scored(pixel_scores['round_trip_floor_mm']),
                                                    self._per_camera_differences(scored, motion.flow - forward,
                                                                                 mm_per_px)], dim=1)).double()
         self._add_drift(credited[:, 3:])
@@ -229,10 +233,11 @@ class SlidingDiagnostic:
             # float16 keeps the pooled scores of a 40-frame run in a few hundred MB
             self.pooled.setdefault(area.name, []).append(
                 (bins[scored & pixels].to(torch.int8),
-                 *(pixel_scores[name][scored & pixels].half() for name in self.PIXEL_SCORES[:4])))
+                 *(pixel_scores[name][scored & pixels].half() for name in self.POOLED_SCORES)))
             scores = {name: median(values[scored & pixels]) for name, values in pixel_scores.items()}
-            scores['noise_floor_unchecked_px'] = median(noise_px[unchecked & pixels])
-            scores['noise_floor_unchecked_mm'] = median(pixel_scores['noise_floor_mm'][unchecked & pixels])
+            scores['round_trip_floor_unchecked_px'] = median(round_trip_px[unchecked & pixels])
+            scores['round_trip_floor_unchecked_mm'] = median(
+                pixel_scores['round_trip_floor_mm'][unchecked & pixels])
             scores['n_pixels'] = int((scored & pixels).sum())
             scores['n_opaque'] = int((parts['near_opaque'] & pixels).sum())
             scores.update(self._texel_means(credited, area))
@@ -305,31 +310,31 @@ class SlidingDiagnostic:
 
     @staticmethod
     def _texel_means(credited, area):
-        weight, epe, noise = credited[area.texels.cpu()].sum(0).tolist()
+        weight, epe, round_trip = credited[area.texels.cpu()].sum(0).tolist()
         return {'texel_epe_mm': epe / weight if weight > 0 else math.nan,
-                'texel_noise_floor_mm': noise / weight if weight > 0 else math.nan}
+                'texel_round_trip_floor_mm': round_trip / weight if weight > 0 else math.nan}
 
     def texel_sliding(self) -> dict:
         """Per texel, over all pairs so far, (L,) float64 tensors: 'weight', the blending weight credited to it from
-        scored pixels; 'epe_mm' and 'noise_floor_mm', the credit-weighted means of its end-point error and noise
-        floor (nan for a texel with no credit)."""
+        scored pixels; 'epe_mm' and 'round_trip_floor_mm', the credit-weighted means of its end-point error and
+        round-trip floor (nan for a texel with no credit)."""
         if self.texel_sums is None:
             empty = torch.zeros(n_texels(self.areas), dtype=torch.float64)
-            return {'weight': empty, 'epe_mm': empty + math.nan, 'noise_floor_mm': empty + math.nan}
-        weight, epe, noise = self.texel_sums.unbind(1)
+            return {'weight': empty, 'epe_mm': empty + math.nan, 'round_trip_floor_mm': empty + math.nan}
+        weight, epe, round_trip = self.texel_sums.unbind(1)
         safe = weight.clamp_min(1e-300)
         return {'weight': weight, 'epe_mm': torch.where(weight > 0, epe / safe, math.nan),
-                'noise_floor_mm': torch.where(weight > 0, noise / safe, math.nan)}
+                'round_trip_floor_mm': torch.where(weight > 0, round_trip / safe, math.nan)}
 
     def _summary(self):
         summary = {}
         for area in self.areas:
             entry = summarize_pairs({f: p['areas'][area.name] for f, p in self.per_pair.items()}, self.PIXEL_SCORES,
                                     by='epe_mm')
-            entry['epe_over_noise_floor'] = (entry['epe_mm'] / entry['noise_floor_mm']
-                                             if entry['noise_floor_mm'] > 0 else math.nan)
+            entry['epe_over_round_trip_floor'] = (entry['epe_mm'] / entry['round_trip_floor_mm']
+                                                  if entry['round_trip_floor_mm'] > 0 else math.nan)
             if self.texel_sums is None:
-                entry.update(texel_epe_mm=math.nan, texel_noise_floor_mm=math.nan)
+                entry.update(texel_epe_mm=math.nan, texel_round_trip_floor_mm=math.nan)
                 entry['n_texels_scored'] = 0
             else:
                 entry.update(self._texel_means(self.texel_sums, area))
@@ -338,7 +343,7 @@ class SlidingDiagnostic:
         return summary
 
     def _motion_size(self):
-        areas = {area.name: by_motion_size(self.pooled.get(area.name, []), self.PIXEL_SCORES[:4])
+        areas = {area.name: by_motion_size(self.pooled.get(area.name, []), self.POOLED_SCORES)
                  for area in self.areas}
         return {'binned_by': "the size of RAFT's forward flow at the pixel, px (the motion the camera saw)",
                 'areas': areas}
@@ -376,7 +381,7 @@ class SlidingDiagnostic:
             return None
         texels, drift = self.texel_sliding(), self.texel_drift()
         panels = {"End-point error between MATCH's motion and RAFT, mm": texels['epe_mm'],
-                  "RAFT's round-trip noise floor, mm": texels['noise_floor_mm'],
+                  "RAFT's round-trip floor, mm": texels['round_trip_floor_mm'],
                   'Accumulated drift (our own metric), mm\n|sum over pairs of the signed difference|':
                   drift['drift_size_mm'],
                   RATIO_PANEL: drift['drift_size_mm'] / drift['random_walk_mm']}
@@ -400,8 +405,8 @@ class SlidingDiagnostic:
             return {'noise_floor_mm': noise_floor_mm, 'noise_floor_px': noise_floor_px, 'epe_over_noise_floor': ratio,
                     'met': bool(ratio >= GO_FACTOR), 'what': what}
 
-        floors = {'round_trip': against(area.get('noise_floor_mm', math.nan), area.get('noise_floor_px', math.nan),
-                                        NOISE_FLOORS['round_trip']),
+        floors = {'round_trip': against(area.get('round_trip_floor_mm', math.nan),
+                                        area.get('round_trip_floor_px', math.nan), NOISE_FLOORS['round_trip']),
                   'raft_accuracy_check': None}
         if self.raft_error is not None:
             measured = self.raft_error()
