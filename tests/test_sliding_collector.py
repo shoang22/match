@@ -5,7 +5,7 @@ The collector sees one FrameContext per source frame. For each consecutive pair 
 (each pixel's texel motion from the earlier frame to the later one, with the rendered opacity, depth and face area),
 RAFT's flow on the real footage of each held-out camera both ways, and a way to credit per-pixel values back to the
 texels that drew them. It returns the 'sliding' section of metrics.json: per pair and face area, the end-point error
-between MATCH's motion and RAFT's, next to RAFT's forward-backward round-trip error (its noise floor).
+between MATCH's motion and RAFT's, next to RAFT's forward-backward round-trip error (the round-trip floor).
 
 Here every pixel is drawn by known texels with known blending weights, so the per-texel and per-area numbers are
 known by hand.
@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from match.sequence_eval.context import FrameContext, HeldOutView
-from match.sequence_eval.flow_check import AnswerKey
+from match.sequence_eval.frame_pairs import AnswerKey
 from match.sequence_eval.metrics import TexelRegion
 from match.sequence_eval.sliding import SlidingDiagnostic
 
@@ -99,7 +99,7 @@ def area_scores(sliding, frame, area='skin'):
     return sliding['per_pair'][frame]['areas'][area]
 
 
-def test_motion_that_matches_the_flow_has_zero_end_point_error_and_zero_noise_floor():
+def test_motion_that_matches_the_flow_has_zero_end_point_error_and_zero_round_trip_floor():
     collector, sections = collect()
 
     assert list(sections) == ['sliding']
@@ -110,7 +110,7 @@ def test_motion_that_matches_the_flow_has_zero_end_point_error_and_zero_noise_fl
         for area in AREA_TEXELS:
             scores = area_scores(sliding, frame, area)
             assert scores['epe_px'] == 0 and scores['epe_mm'] == 0
-            assert scores['noise_floor_px'] == 0 and scores['noise_floor_mm'] == 0
+            assert scores['round_trip_floor_px'] == 0 and scores['round_trip_floor_mm'] == 0
             assert scores['texel_epe_mm'] == 0
             assert scores['n_pixels'] > 0
     assert sliding['summary']['skin']['epe_mm'] == 0
@@ -222,7 +222,7 @@ def test_per_texel_sliding_and_per_area_averages_match_a_hand_computation():
     assert sliding['areas'] == {'skin': 4, 'eyes': 2, 'mouth': 1, 'ears': 1}
 
 
-def test_the_noise_floor_is_rafts_round_trip_error_next_to_the_end_point_error():
+def test_the_round_trip_floor_is_rafts_round_trip_error_next_to_the_end_point_error():
     # Coming back, RAFT lands 0.3 px below where it started in camera 0 and 2 px below in camera 1, which fails the
     # forward-backward test. MATCH is 1 px off everywhere (1 px is 20 mm).
     backward = -constant_flow(*RAFT_FLOW)
@@ -235,15 +235,15 @@ def test_the_noise_floor_is_rafts_round_trip_error_next_to_the_end_point_error()
     for frame in FRAMES[1:]:
         skin = area_scores(sliding, frame)
         assert skin['n_pixels'] == H * 12  # camera 0's columns 0-11 only
-        assert math.isclose(skin['noise_floor_px'], 0.3, rel_tol=1e-5)
-        assert math.isclose(skin['noise_floor_mm'], 6.0, rel_tol=1e-5)
+        assert math.isclose(skin['round_trip_floor_px'], 0.3, rel_tol=1e-5)
+        assert math.isclose(skin['round_trip_floor_mm'], 6.0, rel_tol=1e-5)
         assert math.isclose(skin['epe_mm'], 20.0, rel_tol=1e-5)
-        assert math.isclose(skin['texel_noise_floor_mm'], 6.0, rel_tol=1e-5)
+        assert math.isclose(skin['texel_round_trip_floor_mm'], 6.0, rel_tol=1e-5)
         # Without the forward-backward test both cameras count, half at 0.3 px and half at 2 px.
-        assert math.isclose(skin['noise_floor_unchecked_px'], 1.15, rel_tol=1e-5)
+        assert math.isclose(skin['round_trip_floor_unchecked_px'], 1.15, rel_tol=1e-5)
     summary = sliding['summary']['skin']
-    assert math.isclose(summary['noise_floor_mm'], 6.0, rel_tol=1e-5)
-    assert math.isclose(summary['epe_over_noise_floor'], 20.0 / 6.0, rel_tol=1e-5)
+    assert math.isclose(summary['round_trip_floor_mm'], 6.0, rel_tol=1e-5)
+    assert math.isclose(summary['epe_over_round_trip_floor'], 20.0 / 6.0, rel_tol=1e-5)
     assert summary['n_pairs'] == 2
 
 
@@ -297,7 +297,7 @@ def test_the_rendered_motion_and_credit_find_the_texels_that_slide():
     # Every pixel is drawn by opaque surfels: the blending weight credited to the texels adds up to the scored pixels.
     skin = sliding['per_pair'][FRAMES[1]]['areas']['skin']
     assert math.isclose(texels['weight'].sum().item(), skin['n_pixels'], rel_tol=1e-3)
-    assert math.isclose(skin['noise_floor_px'], 0.0, abs_tol=1e-4)
+    assert math.isclose(skin['round_trip_floor_px'], 0.0, abs_tol=1e-4)
 
 
 def offset(v, block, dx_px, dy_px=0.0):
@@ -367,8 +367,8 @@ def test_sliding_is_broken_down_by_the_size_of_the_motion_raft_sees():
     assert [(b['min_px'], b['max_px']) for b in skin] == [(0, 1), (1, 2), (2, 4), (4, 8), (8, 16), (16, None)]
     small, _, large = skin[:3]
     assert math.isclose(small['epe_px'], 1.0) and math.isclose(small['epe_mm'], 20.0)
-    assert math.isclose(small['noise_floor_px'], 0.1, rel_tol=1e-3)
-    assert math.isclose(large['epe_px'], 2.0) and math.isclose(large['noise_floor_mm'], 4.0, rel_tol=1e-3)
+    assert math.isclose(small['round_trip_floor_px'], 0.1, rel_tol=1e-3)
+    assert math.isclose(large['epe_px'], 2.0) and math.isclose(large['round_trip_floor_mm'], 4.0, rel_tol=1e-3)
     # Skin is columns 0-11 of each camera, two pairs; camera 1's 3 px motion takes columns 21-23 out of the image,
     # which is not skin.
     assert small['n_pixels'] == large['n_pixels'] == 2 * H * 12
@@ -421,14 +421,14 @@ def test_the_heatmap_shows_the_credit_weighted_mean_over_each_texels_uv_neighbou
     assert math.isclose(image[2, 1], 9)
 
 
-def go_condition_run(raft_error_mm=None):
+def go_condition_run(raft_error_mm=None, **kwargs):
     """MATCH is 1 px (20 mm) off everywhere and RAFT's round trip misses by 0.3 px (6 mm), on every pixel. raft_error_mm:
     RAFT's own error as the RAFT accuracy check measured it in the same run, or None if the check didn't run."""
     backward = -constant_flow(*RAFT_FLOW)
     backward[:, 1] = 0.3
     match_flow = constant_flow(*RAFT_FLOW) + torch.tensor([0.6, 0.8])[None, :, None, None]
     measured = None if raft_error_mm is None else (lambda: {'median_mm': raft_error_mm, 'median_px': raft_error_mm / 20})
-    _, sections = collect(match_flow=match_flow, backward=backward, raft_error=measured)
+    _, sections = collect(match_flow=match_flow, backward=backward, raft_error=measured, **kwargs)
     return sections['sliding']['go_condition']
 
 
@@ -448,6 +448,29 @@ def test_the_go_condition_is_judged_against_rafts_measured_error_and_shows_the_r
     # Not met on the error, so the verdict rests on the heatmap, which a researcher has to judge.
     assert go['hotspot']['clear_hotspot'] is None
     assert go['go'] is None
+
+
+def test_a_researchers_judgement_of_no_clear_hotspot_makes_a_failed_error_condition_a_no_go():
+    judgement = 'No clear hotspot in the maps (researcher, #47)'
+    go = go_condition_run(raft_error_mm=15.0, clear_hotspot=False, hotspot_judgement=judgement)
+
+    assert not go['error_condition_met']
+    assert go['hotspot']['clear_hotspot'] is False and go['hotspot']['judgement'] == judgement
+    assert go['go'] is False
+
+
+def test_a_researchers_judgement_of_a_clear_hotspot_is_a_go_without_the_error_condition():
+    go = go_condition_run(raft_error_mm=15.0, clear_hotspot=True, hotspot_judgement='A hotspot on the cheeks')
+
+    assert not go['error_condition_met'] and go['go'] is True
+
+
+def test_judged_against_rafts_measured_error_the_go_condition_says_the_two_errors_are_scored_on_different_pixels():
+    caveat = go_condition_run(raft_error_mm=15.0)['caveat']
+
+    # The end-point error is scored under the reliability mask, RAFT's measured error under the RAFT check's exact key.
+    assert 'flow_reliability_mask' in caveat and 'exact_key' in caveat
+    assert go_condition_run()['caveat'] is None  # the round-trip floor is scored on the same pixels
 
 
 def test_an_error_well_above_rafts_measured_error_is_a_go():

@@ -1,9 +1,9 @@
 """Scene-flow triangulation: a 3D motion per position from several calibrated cameras' 2D optical flow.
 
-Shared by the sliding diagnostic's 3D view and by the offline build of the scene-flow loss's targets
-(spec #47). Every position is solved independently, all at once, in torch: a position seen by a camera
-projects to pixel p at frame t, the camera's flow moves it to p + flow(p) at frame t+1, and the motion is the
-3D displacement whose projections best match those moved pixels over the cameras that agree.
+Used by the sliding diagnostic's 3D view (spec #47, match/sequence_eval/sliding_3d.py). Every position is solved
+independently, all at once, in torch: a position seen by a camera projects to pixel p at frame t, the camera's flow
+moves it to p + flow(p) at frame t+1, and the motion is the 3D displacement whose projections best match those moved
+pixels over the cameras that agree.
 
 Conventions, those of MATCH's clip batch:
     Cameras: camera-to-world `C2W` (V, 4, 4) with OpenCV axes, and `fxfycxcy` (V, 4) normalised by the image
@@ -29,6 +29,7 @@ from match.utils.geo_util import invert_c2w
 
 
 class Cameras(NamedTuple):
+    """Calibrated cameras in the conventions above; (B, V, ...) where a batch of them is rendered."""
     C2W: Tensor       # (V, 4, 4) camera to world
     fxfycxcy: Tensor  # (V, 4) normalised by width and height
 
@@ -36,8 +37,8 @@ class Cameras(NamedTuple):
 class SceneFlow(NamedTuple):
     motion: Tensor       # (N, 3) motion from frame t to t+1; zero wherever confidence is zero
     confidence: Tensor   # (N,) in [0, 1]; zero below `min_inliers` agreeing cameras
-    inliers: Tensor      # (V, N) bool, the cameras the motion was solved from
-    residual_px: Tensor  # (N,) RMS reprojection error over the inlier cameras, in pixels
+    inliers: Tensor      # (V, N) bool, the agreeing cameras: those the motion was solved from
+    residual_px: Tensor  # (N,) RMS reprojection error over the agreeing cameras, in pixels
 
 
 class _Projection(NamedTuple):
@@ -46,13 +47,26 @@ class _Projection(NamedTuple):
     jacobian: Tensor   # (V, N, 2, 3) d pixels / d world position
 
 
-def _project(points: Tensor, cameras: Cameras, height: int, width: int) -> _Projection:
+def project(points: Tensor, cameras: Cameras, height: int, width: int) -> tuple[Tensor, Tensor]:
+    """Pinhole projection of each camera's own world points (V, N, 3) into that camera (V of them), in the
+    conventions above; pass points.expand(V, -1, -1) to project the same points into every camera.
+
+    Returns (pixels (V, N, 2), the points in camera space (V, N, 3)). Pixels of points at z <= 0 are meaningless
+    (or not finite); callers mask them by the camera-space z.
+    """
     w2c = invert_c2w(cameras.C2W)
-    R, t = w2c[:, :3, :3], w2c[:, :3, 3]
-    cam = torch.einsum('vij,nj->vni', R, points) + t[:, None]
+    cam = torch.einsum('vij,vnj->vni', w2c[:, :3, :3], points) + w2c[:, None, :3, 3]
     x, y, z = cam.unbind(-1)
     fx, fy, cx, cy = (cameras.fxfycxcy * cameras.fxfycxcy.new_tensor([width, height, width, height])).T[..., None]
-    pixels = torch.stack([fx * x / z + cx, fy * y / z + cy], dim=-1)
+    return torch.stack([fx * x / z + cx, fy * y / z + cy], dim=-1), cam
+
+
+def _project(points: Tensor, cameras: Cameras, height: int, width: int) -> _Projection:
+    """The same points (N, 3) projected into every camera, with the projection's Jacobian."""
+    pixels, cam = project(points.expand(cameras.C2W.shape[0], -1, -1), cameras, height, width)
+    x, y, z = cam.unbind(-1)
+    fx, fy = (cameras.fxfycxcy[:, :2] * cameras.fxfycxcy.new_tensor([width, height])).T[..., None]
+    R = cameras.C2W[:, :3, :3].transpose(-1, -2)  # world to camera
     zero = torch.zeros_like(z)
     d_pixels_d_cam = torch.stack([
         torch.stack([fx / z, zero, -fx * x / z ** 2], dim=-1),
@@ -133,7 +147,7 @@ def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Camer
     targets = start.pixels + _sample(flow, start.pixels)
 
     # Each position drops at most one camera per pass and, once it drops none, keeps its solution, so V + 1
-    # passes always end on a solve from the final inliers.
+    # passes always end on a solve from the final agreeing cameras.
     for _ in range(inliers.shape[0] + 1):
         motion, residual = _solve_motion(points, next_cameras, targets, inliers.to(dtype), height, width,
                                          iterations)
@@ -196,12 +210,11 @@ def rendered_visibility(renderer, gaussians: dict, cameras: Cameras, height: int
                         tolerance: float = 0.005, alpha_min: float = 0.5) -> Tensor:
     """(V, L) bool on the CPU: which of the cameras see each texel of masked Gaussians (1, 1, C, L, 1), by
     depth_visibility against a depth render of the same Gaussians from those cameras (H x W pixels)."""
-    from match.models.gsplat_renderer.motion import render_motion
+    from match.models.gsplat_renderer.motion import drawn_xyz, render_motion
 
     device = gaussians['xyz'].device
-    C2W, fxfycxcy = (x.to(device=device, dtype=torch.float32)[None] for x in cameras)
-    out = render_motion(renderer, gaussians, C2W, fxfycxcy, height, width, targets=[])
-    xyz = gaussians['xyz'] + gaussians.get('offset', torch.zeros_like(gaussians['xyz']))
-    points = xyz[0, 0, :, :, 0].T
-    return depth_visibility(points, Cameras(C2W[0], fxfycxcy[0]), out['depth'][0], out['alpha'][0],
+    cameras = Cameras(*(x.to(device=device, dtype=torch.float32) for x in cameras))
+    out = render_motion(renderer, gaussians, Cameras(*(x[None] for x in cameras)), height, width)
+    points = drawn_xyz(gaussians)[0, 0, :, :, 0].T
+    return depth_visibility(points, cameras, out['depth'][0], out['alpha'][0],
                             tolerance=tolerance, alpha_min=alpha_min).cpu()

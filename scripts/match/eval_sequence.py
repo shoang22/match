@@ -68,8 +68,9 @@ def jitter_region(model) -> seq_metrics.TexelRegion:
     return seq_metrics.TexelRegion(JITTER_REGION, model.texels_in_vertex_group(JITTER_REGION))
 
 
-# Correspondence error is averaged per face area: the template's vertex groups, by the name metrics.json uses.
-# Whether the lips are in fitting_region_skin or in mouth is checked by the RAFT accuracy check (#52).
+# The face areas that correspondence error, the RAFT accuracy check, the sliding diagnostic and its 3D view average
+# over: the template's vertex groups, by the name metrics.json uses. The lips are in fitting_region_skin (#52,
+# frame_pairs.LIPS).
 FACE_AREAS = {'skin': 'fitting_region_skin', 'eyes': 'eyes', 'mouth': 'mouth', 'ears': 'ears'}
 
 
@@ -109,7 +110,8 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
                             correspondence: seq_metrics.MetricCollector = None,
                             areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False,
                             capture_fps: int = 90, sliding: bool = False, sliding_3d: bool = False,
-                            out_dir=None) -> list[seq_metrics.MetricCollector]:
+                            out_dir=None, clear_hotspot: bool = None,
+                            hotspot_judgement: str = None) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
     jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
@@ -125,6 +127,8 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
       cameras' real footage, per pair, face area and texel. Off by default: per pair it adds two renders and
       RAFT-large on the CPU both ways per held-out camera. Its go condition (stage 2's gate) is judged against
       RAFT's error measured by the RAFT accuracy check when raft_check is on too, else against RAFT's round trip.
+    clear_hotspot, hotspot_judgement: the researcher's judgement of the sliding heatmap, recorded in the go condition
+      (SlidingDiagnostic); None until someone has looked at the maps.
     sliding_3d: also run the sliding diagnostic's 3D view (match/sequence_eval/sliding_3d.py, metrics.json's
       'sliding_3d' section, per-texel arrays and UV maps of the agreeing cameras and the 3D difference in out_dir):
       each texel's motion triangulated from the 12 input cameras' RAFT flow against MATCH's 3D motion. Off by default:
@@ -148,7 +152,9 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
             raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; this run '
                              'has no held-out cameras')
         collectors.append(seq_sliding.SlidingDiagnostic(areas or [], out_dir=out_dir,
-                                                        raft_error=check.gate if check else None))
+                                                        raft_error=check.gate if check else None,
+                                                        clear_hotspot=clear_hotspot,
+                                                        hotspot_judgement=hotspot_judgement))
     if sliding_3d:
         collectors.append(seq_sliding_3d.Sliding3D(areas or [], out_dir=out_dir))
     return collectors

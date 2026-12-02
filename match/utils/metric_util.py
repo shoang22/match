@@ -253,7 +253,7 @@ def _warp(x: torch.Tensor, flow: torch.Tensor) -> torch.Tensor:
         align_corners=True)
 
 
-def _consistent(forward: torch.Tensor, backward: torch.Tensor,
+def forward_backward_consistent(forward: torch.Tensor, backward: torch.Tensor,
                 alpha1: float = 0.01, alpha2: float = 0.5) -> torch.Tensor:
     """Forward-backward check on the frame t + 1 grid (Sundaram et al. 2010).
 
@@ -269,7 +269,7 @@ def _consistent(forward: torch.Tensor, backward: torch.Tensor,
     return lhs < rhs
 
 
-def _motion_boundary(flow: torch.Tensor, beta1: float = 0.01, beta2: float = 0.002) -> torch.Tensor:
+def motion_boundary(flow: torch.Tensor, beta1: float = 0.01, beta2: float = 0.002) -> torch.Tensor:
     """Motion-boundary test (Ruder et al. 2016, Eq. 6) for flow (N, 2, H, W) = (u, v).
 
     A pixel is on a motion boundary, where flow is unreliable, if
@@ -304,9 +304,9 @@ def flow_reliability_parts(flow: torch.Tensor, reverse: torch.Tensor, foreground
     """The parts of flow_reliability_mask, each (N, 1, H, W) bool on flow's grid, True where the pixel passes:
     'consistent', 'off_boundary', 'foreground' and, if alpha is given, 'near_opaque'."""
     parts = {
-        'consistent': _consistent(reverse, flow, RELIABILITY['consistency_alpha1'],
-                                  RELIABILITY['consistency_alpha2']),
-        'off_boundary': ~_motion_boundary(flow, RELIABILITY['boundary_beta1'], RELIABILITY['boundary_beta2']),
+        'consistent': forward_backward_consistent(reverse, flow, RELIABILITY['consistency_alpha1'],
+                                                  RELIABILITY['consistency_alpha2']),
+        'off_boundary': ~motion_boundary(flow, RELIABILITY['boundary_beta1'], RELIABILITY['boundary_beta2']),
         'foreground': ((foreground > RELIABILITY['foreground_min'])
                        & (_warp((target_foreground > RELIABILITY['foreground_min']).float(), flow)
                           > RELIABILITY['warped_foreground_min'])),
@@ -323,7 +323,7 @@ def flow_reliability_mask(flow: torch.Tensor, reverse: torch.Tensor, foreground:
     against (spec #47; research note section 5.3). A pixel p is kept when
       - flow passes the forward-backward test against reverse (Sundaram et al.: following flow(p) and then reverse
         comes back near p; it fails where p is hidden in the other frame or leaves the image),
-      - it is not on a motion boundary of flow (Ruder et al.'s test, `_motion_boundary`),
+      - it is not on a motion boundary of flow (Ruder et al.'s test, `motion_boundary`),
       - it is foreground (foreground > 0.5) and lands on foreground of the other frame (target_foreground warped by
         flow, every bilinear tap foreground),
       - if alpha is given, the rendered opacity there is above opacity_min, so no texels blend with the background.
@@ -346,7 +346,7 @@ def flow_aligned_error(frames: torch.Tensor, masks: torch.Tensor, flow=None,
     of frame t + 1 is valid when it is foreground in mask t + 1, every pixel of
     frame t that the bilinear warp reads from is foreground in mask t (and inside
     the image), the flow passes the forward-backward consistency check, and the
-    backward flow is not on a motion boundary (`_motion_boundary`). Both flow tests
+    backward flow is not on a motion boundary (`motion_boundary`). Both flow tests
     follow Lai et al. 2018's evaluation code. A pair with no valid pixels scores nan.
 
     The flow comes from, in order of precedence:
@@ -372,7 +372,8 @@ def flow_aligned_error(frames: torch.Tensor, masks: torch.Tensor, flow=None,
     warped = _warp(frames[:-1], backward)
     # A warped mask of 1 means every bilinear tap with non-zero weight was foreground.
     warped_mask = _warp(masks[:-1].float(), backward) > 0.999
-    valid = masks[1:] & warped_mask & _consistent(forward, backward) & ~_motion_boundary(backward)
+    valid = (masks[1:] & warped_mask & forward_backward_consistent(forward, backward)
+             & ~motion_boundary(backward))
     return _scores([_masked_mean_abs(frames[i + 1], warped[i], valid[i]) for i in range(n)])
 
 

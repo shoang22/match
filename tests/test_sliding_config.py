@@ -95,3 +95,18 @@ def test_the_stage_2_gate_config_runs_the_whole_diagnostic_and_judges_it_against
     assert gin.query_parameter('%SEGMENT') == 'SEN_a_good_morrow_to_you_my_boy'
     assert gin.query_parameter('%NFRAMES') == -1
     assert gin.query_parameter('%HELDOUT_CAMERA_IDS') == list(HELDOUT_CAMERAS)
+
+
+@pytest.mark.skipif(not (ASSETS / 'pretrained_models/match/uv_res_1024/config_0.gin').is_file(),
+                    reason='assets/ is missing; see the worktree section of CLAUDE.md')
+def test_the_stage_2_gate_config_records_the_researchers_judgement_of_no_clear_hotspot_on_tce049(config):
+    config('configs/match/eval_sequence_stage2_gate_SEN_a_good_morrow.gin')
+
+    (diagnostic,) = diagnostics(eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS))
+    assert diagnostic.clear_hotspot is False
+    assert '7333298031' in diagnostic.hotspot_judgement  # the #47 comment with the stage-2 verdict
+
+
+def test_without_a_judgement_the_hotspot_is_left_to_the_researcher():
+    (diagnostic,) = diagnostics(eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS, sliding=True))
+    assert diagnostic.clear_hotspot is None and diagnostic.hotspot_judgement is None
