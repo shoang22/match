@@ -6,15 +6,16 @@
 # write them. No hotspot judgement is recorded: 'sliding.go_condition' gives the error half only.
 #
 # Bind SEGMENT, FIRST_FRAME and OUT_DIR per run. The windows used: in each segment, the 40 frames with the most motion per
-# frame pair among those where all 3 held-out cameras and TEMPEH have every frame. Motion of TEMPEH's coarse mesh per pair,
-# mean over vertices in mm: non-rigid (after the best rigid fit) and total; head rotation from head_pose:
-#   segment                          FIRST_FRAME  non-rigid  total  head rotation
-#   EXP_head001                      121058       3.27       15.3   7.3 deg
-#   GAZ_g010_400442_5_head_circles   61406        3.00       15.7   7.1 deg
-#   EXP_free_face                    127140       2.20       3.18
-#   EXP_cheek001                     97053        1.32       1.53
-#   EXP_jaw001                       111695       1.18       1.39
-#   (SEN_a_good_morrow, the stage-2 run, all 40 frames: 1.12, 2.21, 0.9 deg)
+# frame pair among those where the 12 standard input cameras and the 3 held-out cameras all have an image and a mask and
+# TEMPEH has the frame (otherwise the dataset swaps in another camera and the run stops with HeldOutCameraError). Motion
+# of TEMPEH's coarse mesh per pair, mean over vertices in mm: non-rigid (after the best rigid fit) and total:
+#   segment                          FIRST_FRAME  non-rigid  total
+#   EXP_head001                      120842       2.73       11.9
+#   GAZ_g010_400442_5_head_circles   61406        3.00       15.7
+#   EXP_free_face                    126792       1.58       2.74
+#   EXP_cheek001                     97149        1.23       1.49
+#   EXP_jaw001                       111971       1.17       1.37
+#   (SEN_a_good_morrow, the stage-2 run, all 40 frames: 1.12, 2.21)
 #
 # Same setup and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, except the TEMPEH step: run
 #   SEGMENT=<segment> PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output python condor/run.py configs/tempeh/save_predictions_seq_TCE049.yml
