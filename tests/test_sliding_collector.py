@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from match.sequence_eval.context import FrameContext, HeldOutView
-from match.sequence_eval.flow_check import AnswerKey
+from match.sequence_eval.frame_pairs import AnswerKey
 from match.sequence_eval.metrics import TexelRegion
 from match.sequence_eval.sliding import SlidingDiagnostic
 

@@ -7,88 +7,15 @@ near-opaque pixels away from motion edges, where the answer key is unambiguous. 
 mm with the rendered depth: at depth z a pixel spans z / fx mm.
 """
 import math
-from dataclasses import dataclass
-from typing import Callable, NamedTuple
+from typing import Callable
 
 import torch
 import torch.nn.functional as tF
 
-from match.models.gsplat_renderer.motion import MotionTarget, render_motion
-from match.sequence_eval.context import FrameContext
+from match.sequence_eval.frame_pairs import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, median,
+                                             render_answer_key)
 from match.sequence_eval.metrics import TexelRegion, summarize
 from match.utils import metric_util
-from match.utils.math_util import MM_PER_WORLD_UNIT
-
-# The Gaussian keys the renderer draws; a frame keeps only these.
-RENDERED_KEYS = ('xyz', 'rgb', 'scale', 'rotation', 'opacity', 'uv')
-# A pixel belongs to a region when at least this fraction of its blending weight is on the region's texels.
-REGION_WEIGHT_MIN = 0.5
-# Edges of the bins of the true motion's size, in px; the last bin is open.
-MOTION_BIN_EDGES_PX = (0, 1, 2, 4, 8, 16)
-
-
-@dataclass
-class MotionFrame:
-    """What a pair-wise motion score keeps of one source frame (on the CPU) until the next frame arrives."""
-    frame_id: str
-    gaussians: dict  # masked Gaussians (1, 1, C, L, 1), RENDERED_KEYS only
-    cameras: list  # held-out camera IDs, in config order
-    C2W: torch.Tensor  # (V, 4, 4)
-    fxfycxcy: torch.Tensor  # (V, 4), normalised by the crop's W, H
-    images: torch.Tensor  # (V, 3, H, W) MATCH's render on white, in [0, 1]
-    real: torch.Tensor = None  # (V, 3, H, W) the real footage, background as captured (None if the context has none)
-    masks: torch.Tensor = None  # (V, 1, H, W) the real foreground masks in [0, 1] (None if the context has none)
-
-    @classmethod
-    def from_context(cls, ctx: FrameContext):
-        views = list(ctx.heldout.values())
-
-        def stacked(images):
-            return None if any(x is None for x in images) else torch.stack(images).detach().float().cpu()
-
-        return cls(
-            frame_id=ctx.frame_id,
-            gaussians={k: v.detach().cpu() for k, v in ctx.gaussians.items() if k in RENDERED_KEYS},
-            cameras=list(ctx.heldout),
-            C2W=torch.stack([v.C2W for v in views]).detach().float().cpu(),
-            fxfycxcy=torch.stack([v.fxfycxcy for v in views]).detach().float().cpu(),
-            images=torch.stack([v.pred for v in views]).detach().float().cpu(),
-            real=stacked([v.real for v in views]),
-            masks=stacked([v.mask for v in views]),
-        )
-
-    @property
-    def height(self):
-        return self.images.shape[-2]
-
-    @property
-    def width(self):
-        return self.images.shape[-1]
-
-
-class AnswerKey(NamedTuple):
-    """The true motion of the rendered texels from frame t to t+1, on frame t's pixels, per held-out camera."""
-    flow: torch.Tensor  # (V, 2, H, W) px (dx, dy)
-    alpha: torch.Tensor  # (V, 1, H, W) rendered opacity
-    depth_mm: torch.Tensor  # (V, 1, H, W) camera-space depth of the drawn texels
-    regions: torch.Tensor  # (V, R, H, W) fraction of each pixel's blending weight on texels of each region
-
-
-def render_answer_key(renderer, earlier: MotionFrame, later: MotionFrame, regions: torch.Tensor,
-                      device='cuda') -> AnswerKey:
-    """Renders frame t (earlier) from its held-out cameras with each texel's motion into frame t+1 (later).
-
-    regions: (R, L) bool, the texels of each region, rendered as one channel each.
-    """
-    gaussians = {k: v.to(device) for k, v in earlier.gaussians.items()}
-    target = MotionTarget(later.gaussians['xyz'].to(device), later.C2W[None].to(device),
-                          later.fxfycxcy[None].to(device))
-    out = render_motion(renderer, gaussians, earlier.C2W[None].to(device), earlier.fxfycxcy[None].to(device),
-                        earlier.height, earlier.width, targets=[target],
-                        features=regions.to(device, torch.float32)[None, None, :, :, None])
-    return AnswerKey(flow=out['flow'][0][0].cpu(), alpha=out['alpha'][0].cpu(),
-                     depth_mm=out['depth'][0].cpu() * MM_PER_WORLD_UNIT, regions=out['features'][0].cpu())
-
 
 def _grow(mask, radius):
     """(V, 1, H, W) bool: pixels within `radius` px (Chebyshev) of a True pixel of mask."""
@@ -109,22 +36,12 @@ def flow_jumps(flow, jump_px, radius):
     return _grow((dx.pow(2) + dy.pow(2)).sum(1, keepdim=True) > jump_px ** 2, radius)
 
 
-def _median(x):
-    """The median (the mean of the middle two for an even count), nan for no values."""
-    return float(x.float().quantile(0.5)) if x.numel() else math.nan
-
-
-# Where the lips are: the face areas come from the template's vertex groups, and the lips are not their own group.
-LIPS = ("The lips are in 'skin' (vertex group fitting_region_skin). The template's 'mouth' vertex group is only the "
-        "inner lip line and the faces spanning the mouth opening, so 'mouth' scores what shows between the lips.")
-
-
 def _scores(error_px, error_mm, scored, cameras):
     """Medians of the scored pixels' errors, pooled over the cameras and per camera."""
-    per_camera = {camera: {'median_px': _median(error_px[v][scored[v]]), 'median_mm': _median(error_mm[v][scored[v]]),
+    per_camera = {camera: {'median_px': median(error_px[v][scored[v]]), 'median_mm': median(error_mm[v][scored[v]]),
                            'n_pixels': int(scored[v].sum())}
                   for v, camera in enumerate(cameras)}
-    return {'median_px': _median(error_px[scored]), 'median_mm': _median(error_mm[scored]),
+    return {'median_px': median(error_px[scored]), 'median_mm': median(error_mm[scored]),
             'n_pixels': int(scored.sum()), 'per_camera': per_camera}
 
 
@@ -267,7 +184,7 @@ class RaftAccuracyCheck:
             gaps = [int(later) - int(p['previous_frame']) for later, p in per_pair.items()]
         except ValueError:
             return None
-        return self.capture_fps / _median(torch.tensor(gaps, dtype=torch.float64)) if gaps else None
+        return self.capture_fps / median(torch.tensor(gaps, dtype=torch.float64)) if gaps else None
 
     def _summary(self, per_pair):
         summary = {}
@@ -277,7 +194,7 @@ class RaftAccuracyCheck:
                 pairs = {f: p['masks'][name][area.name] for f, p in per_pair.items()}
 
                 def median_over_pairs(key):
-                    return _median(torch.tensor([s[key] for s in pairs.values() if math.isfinite(s[key])]))
+                    return median(torch.tensor([s[key] for s in pairs.values() if math.isfinite(s[key])]))
 
                 summary[name][area.name] = {
                     'median_px': median_over_pairs('median_px'), 'median_mm': median_over_pairs('median_mm'),
@@ -296,8 +213,8 @@ class RaftAccuracyCheck:
                 bins, px, mm = (torch.cat(column) for column in zip(*pooled)) if pooled else (torch.zeros(0),) * 3
                 opaque = self.opaque_per_bin.get((step, area.name), torch.zeros(len(edges) - 1, dtype=torch.long))
                 breakdown[name][area.name] = [
-                    {'min_px': edges[b], 'max_px': edges[b + 1], 'median_px': _median(px[bins == b]),
-                     'median_mm': _median(mm[bins == b]), 'n_pixels': int((bins == b).sum()),
+                    {'min_px': edges[b], 'max_px': edges[b + 1], 'median_px': median(px[bins == b]),
+                     'median_mm': median(mm[bins == b]), 'n_pixels': int((bins == b).sum()),
                      'n_opaque': int(opaque[b])}
                     for b in range(len(edges) - 1)]
         return breakdown

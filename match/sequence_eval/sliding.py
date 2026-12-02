@@ -1,7 +1,7 @@
 """The sliding diagnostic (stage 2 of spec #47): how far pretrained MATCH's texels move unlike the skin they are on.
 
 For each pair of consecutive source frames and each held-out camera, MATCH's rendered motion (each pixel's texel
-motion from the earlier frame to the later one, render_answer_key in flow_check.py, the RAFT accuracy check's answer
+motion from the earlier frame to the later one, render_answer_key in frame_pairs.py, the RAFT accuracy check's answer
 key) is compared with RAFT's optical flow on the real footage, as end-point error. RAFT's own error from the
 forward-backward round trip is reported next to it as the noise floor: end-point error near that floor is flow
 noise, not sliding. Only pixels where the flow is reliable are scored (metric_util.flow_reliability_mask). Each
@@ -15,8 +15,8 @@ from typing import Callable
 import numpy as np
 import torch
 
-from match.sequence_eval.flow_check import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, _median,
-                                            render_answer_key)
+from match.sequence_eval.frame_pairs import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, median,
+                                             render_answer_key)
 from match.sequence_eval.metrics import TexelRegion, summarize
 from match.sequence_eval.uv_maps import write_uv_heatmaps
 from match.utils import metric_util
@@ -231,9 +231,9 @@ class SlidingDiagnostic:
             self.pooled.setdefault(area.name, []).append(
                 (motion_bin[scored & pixels].to(torch.int8),
                  *(pixel_scores[name][scored & pixels].half() for name in self.PIXEL_SCORES[:4])))
-            scores = {name: _median(values[scored & pixels]) for name, values in pixel_scores.items()}
-            scores['noise_floor_unchecked_px'] = _median(noise_px[unchecked & pixels])
-            scores['noise_floor_unchecked_mm'] = _median(pixel_scores['noise_floor_mm'][unchecked & pixels])
+            scores = {name: median(values[scored & pixels]) for name, values in pixel_scores.items()}
+            scores['noise_floor_unchecked_px'] = median(noise_px[unchecked & pixels])
+            scores['noise_floor_unchecked_mm'] = median(pixel_scores['noise_floor_mm'][unchecked & pixels])
             scores['n_pixels'] = int((scored & pixels).sum())
             scores['n_opaque'] = int((parts['near_opaque'] & pixels).sum())
             scores.update(self._texel_means(credited, area))
@@ -328,7 +328,7 @@ class SlidingDiagnostic:
         summary = {}
         for area in self.areas:
             pairs = {f: p['areas'][area.name] for f, p in self.per_pair.items()}
-            entry = {name: _median(torch.tensor([s[name] for s in pairs.values() if math.isfinite(s[name])]))
+            entry = {name: median(torch.tensor([s[name] for s in pairs.values() if math.isfinite(s[name])]))
                      for name in self.PIXEL_SCORES}
             entry['epe_over_noise_floor'] = (entry['epe_mm'] / entry['noise_floor_mm']
                                              if entry['noise_floor_mm'] > 0 else math.nan)
@@ -352,7 +352,7 @@ class SlidingDiagnostic:
             bins, *scores = ((torch.cat(column) for column in zip(*pooled)) if pooled else (torch.zeros(0),) * 5)
             areas[area.name] = [
                 {'min_px': edges[b], 'max_px': edges[b + 1],
-                 **{name: _median(values[bins == b]) for name, values in zip(self.PIXEL_SCORES[:4], scores)},
+                 **{name: median(values[bins == b]) for name, values in zip(self.PIXEL_SCORES[:4], scores)},
                  'n_pixels': int((bins == b).sum())}
                 for b in range(len(edges) - 1)]
         return {'binned_by': "the size of RAFT's forward flow at the pixel, px (the motion the camera saw)",

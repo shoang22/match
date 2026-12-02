@@ -14,7 +14,8 @@ import pytest
 import torch
 
 from match.sequence_eval.context import FrameContext, HeldOutView
-from match.sequence_eval.flow_check import AnswerKey, RaftAccuracyCheck
+from match.sequence_eval.flow_check import RaftAccuracyCheck
+from match.sequence_eval.frame_pairs import AnswerKey
 from match.sequence_eval.metrics import TexelRegion
 
 H, W = 40, 48

@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from match.sequence_eval import uv_maps
-from match.sequence_eval.flow_check import _median
+from match.sequence_eval.frame_pairs import median
 from match.sequence_eval.metrics import TexelRegion, summarize
 from match.utils import metric_util, scene_flow_util
 from match.utils.math_util import MM_PER_WORLD_UNIT
@@ -196,7 +196,7 @@ class Sliding3D:
                       'triangulated_fraction': int(scored.sum()) / n_area if n_area else math.nan,
                       'visible_cameras': float(visible[:, texels].sum(0).float().mean()) if n_area else math.nan,
                       'agreeing_cameras': float(agreeing[texels].mean()) if n_area else math.nan}
-            scores.update({name: _median(values[scored]) for name, values in per_texel.items()})
+            scores.update({name: median(values[scored]) for name, values in per_texel.items()})
             weight = float(confidence[scored].sum())
             scores['difference_mm_weighted'] = (float((confidence * difference_mm)[scored].sum()) / weight
                                                 if weight > 0 else math.nan)
@@ -222,7 +222,7 @@ class Sliding3D:
         summary = {}
         for area in self.areas:
             pairs = {f: p['areas'][area.name] for f, p in self.per_pair.items()}
-            entry = {name: _median(torch.tensor([s[name] for s in pairs.values() if math.isfinite(s[name])]))
+            entry = {name: median(torch.tensor([s[name] for s in pairs.values() if math.isfinite(s[name])]))
                      for name in self.PAIR_MEDIANS}
             if self.texel_sums is None:
                 entry['texel_difference_mm'] = math.nan
