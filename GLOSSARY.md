@@ -38,7 +38,7 @@ _Avoid_: identity error
 The pixels where estimated optical flow is trusted enough to score or train against: they pass the forward-backward test, are not on a motion boundary, are foreground in both frames and, when a render is involved, near-opaque. One function (`metric_util.flow_reliability_mask`) serves the sliding diagnostic, the rendered-flow loss and the flow precompute.
 
 **Noise floor**:
-RAFT's own error on real footage, estimated from the forward-backward round trip: how far a pixel ends up from itself after following the forward flow and then the backward flow. An end-point error near it is flow noise, not sliding.
+RAFT's own error, the part of an end-point error that is flow noise, not sliding. Two estimates. The **round-trip floor**, on real footage: how far a pixel ends up from itself after following the forward flow and then the backward flow. It is a lower bound, since an error both directions share cancels; on TCE049 it is about 4x below RAFT's true error. **RAFT's measured error**: the RAFT accuracy check's error against the exact motion on rendered video. The stage-2 go condition is judged against the measured error.
 
 **Agreeing cameras**:
 For one texel and frame pair, the input cameras whose flow its triangulated 3D motion was solved from: cameras that see the texel (its depth agrees with a depth render of the model), whose flow passes the reliability mask at its pixel, and that outlier rejection kept. With fewer than 3 the texel's 3D motion is not recovered (zero confidence).

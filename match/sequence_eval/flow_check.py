@@ -306,13 +306,19 @@ class RaftAccuracyCheck:
                     for b in range(len(edges) - 1)]
         return breakdown
 
+    def gate(self) -> dict:
+        """The gate's number over the pairs so far: {'area', 'frame_step', 'mask', 'median_px', 'median_mm',
+        'threshold_mm'}, RAFT's median error on the gate area at frame step 1 under GATE_MASK. The sliding diagnostic
+        of the same run reads it as RAFT's measured error (its go condition's noise floor)."""
+        gated = self._summary(self.per_pair[1])[self.GATE_MASK][self.gate_area]
+        return {'area': self.gate_area, 'frame_step': 1, 'mask': self.GATE_MASK, 'median_px': gated['median_px'],
+                'median_mm': gated['median_mm'], 'threshold_mm': self.threshold_mm}
+
     def finish(self):
         steps = {str(s): {'fps': self._fps(per_pair), 'per_pair': per_pair, 'summary': self._summary(per_pair),
                           'motion_size': self._motion_size(s)}
                  for s, per_pair in self.per_pair.items()}
-        gated = steps['1']['summary'][self.GATE_MASK][self.gate_area]
-        gate = {'area': self.gate_area, 'frame_step': 1, 'mask': self.GATE_MASK, 'median_px': gated['median_px'],
-                'median_mm': gated['median_mm'], 'threshold_mm': self.threshold_mm}
+        gate = self.gate()
         return {'raft_check': {
             'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS, 'cameras': self.cameras,
             'masks': self.masks, 'steps': steps, 'gate': gate,

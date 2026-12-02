@@ -72,6 +72,11 @@ def collect(key, estimated_flow, frames=FRAMES, backward_key=None, **kwargs):
 
     backward_key: the key from the later frame back to the earlier one; default: `backward(key)`.
     """
+    return run(key, estimated_flow, frames, backward_key, **kwargs).finish()
+
+
+def run(key, estimated_flow, frames=FRAMES, backward_key=None, **kwargs):
+    """The collector after `collect`'s frames, before finish()."""
     def fake_answer_key(earlier, later, regions):
         assert regions.shape == (len(AREAS), AREAS[0].texels.numel())
         if int(earlier.frame_id) > int(later.frame_id):
@@ -87,7 +92,7 @@ def collect(key, estimated_flow, frames=FRAMES, backward_key=None, **kwargs):
     collector = RaftAccuracyCheck(AREAS, answer_key=fake_answer_key, **kwargs)
     for ctx in contexts(frames):
         collector.add_frame(ctx)
-    return collector.finish()
+    return collector
 
 
 def scores(check, frame, area='skin', step=1, mask=MASK):
@@ -253,6 +258,17 @@ def test_the_gate_is_the_median_over_pairs_and_counts_the_opaque_area_before_mas
     assert math.isclose(check['steps']['1']['summary'][MASK]['skin']['median_mm'], 20.0, rel_tol=1e-5)
     assert check['steps']['1']['per_pair'][FRAMES[1]]['n_opaque']['skin'] == len(CAMERAS) * H * W
     assert check['gate']['area'] == 'skin' and check['gate']['frame_step'] == 1
+
+
+def test_the_gate_can_be_read_before_the_run_finishes():
+    # The sliding diagnostic of the same run judges its go condition against this number (RAFT's measured error).
+    key = answer_key(depth_mm=720.0)  # 1 px is 10 mm
+    flows = iter([key.flow + 1.0 / 2 ** 0.5, key.flow + 3.0 / 2 ** 0.5])
+
+    gate = run(key, None, flow_estimator=lambda first, second: next(flows)).gate()
+
+    assert math.isclose(gate['median_px'], 2.0, rel_tol=1e-5) and math.isclose(gate['median_mm'], 20.0, rel_tol=1e-5)
+    assert gate['area'] == 'skin' and gate['mask'] == 'exact_key'
 
 
 def test_skipping_frames_scores_pairs_two_and_three_frames_apart_at_lower_frame_rates():

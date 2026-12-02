@@ -419,3 +419,47 @@ def test_the_heatmap_shows_the_credit_weighted_mean_over_each_texels_uv_neighbou
     assert math.isclose(image[3, 3], 5) and torch.isnan(image[~UV_MASK]).all()
     # Texel 6's cell (2, 1) sees texels 2-5 and 6 with weight 1 (texel 3) only.
     assert math.isclose(image[2, 1], 9)
+
+
+def go_condition_run(raft_error_mm=None):
+    """MATCH is 1 px (20 mm) off everywhere and RAFT's round trip misses by 0.3 px (6 mm), on every pixel. raft_error_mm:
+    RAFT's own error as the RAFT accuracy check measured it in the same run, or None if the check didn't run."""
+    backward = -constant_flow(*RAFT_FLOW)
+    backward[:, 1] = 0.3
+    match_flow = constant_flow(*RAFT_FLOW) + torch.tensor([0.6, 0.8])[None, :, None, None]
+    measured = None if raft_error_mm is None else (lambda: {'median_mm': raft_error_mm, 'median_px': raft_error_mm / 20})
+    _, sections = collect(match_flow=match_flow, backward=backward, raft_error=measured)
+    return sections['sliding']['go_condition']
+
+
+def test_the_go_condition_is_judged_against_rafts_measured_error_and_shows_the_round_trip_floor_next_to_it():
+    # 20 mm is 3.3x the round-trip floor (6 mm), but only 1.33x RAFT's measured error (15 mm).
+    go = go_condition_run(raft_error_mm=15.0)
+
+    assert go['area'] == 'skin' and go['factor'] == 1.5
+    assert math.isclose(go['epe_mm'], 20.0, rel_tol=1e-5)
+    round_trip, measured = go['noise_floors']['round_trip'], go['noise_floors']['raft_accuracy_check']
+    assert math.isclose(round_trip['noise_floor_mm'], 6.0, rel_tol=1e-5)
+    assert math.isclose(round_trip['epe_over_noise_floor'], 20.0 / 6.0, rel_tol=1e-5) and round_trip['met']
+    assert measured['noise_floor_mm'] == 15.0
+    assert math.isclose(measured['epe_over_noise_floor'], 20.0 / 15.0) and not measured['met']
+    assert go['verdict_uses'] == 'raft_accuracy_check'
+    assert not go['error_condition_met']
+    # Not met on the error, so the verdict rests on the heatmap, which a researcher has to judge.
+    assert go['hotspot']['clear_hotspot'] is None
+    assert go['go'] is None
+
+
+def test_an_error_well_above_rafts_measured_error_is_a_go():
+    go = go_condition_run(raft_error_mm=10.0)  # 20 mm is 2x
+
+    assert go['noise_floors']['raft_accuracy_check']['met'] and go['error_condition_met']
+    assert go['go'] is True
+
+
+def test_without_the_raft_accuracy_check_the_go_condition_falls_back_on_the_round_trip_floor():
+    go = go_condition_run()
+
+    assert go['noise_floors']['raft_accuracy_check'] is None
+    assert go['verdict_uses'] == 'round_trip'
+    assert go['error_condition_met'] and go['go'] is True
