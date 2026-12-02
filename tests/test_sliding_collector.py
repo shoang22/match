@@ -421,14 +421,14 @@ def test_the_heatmap_shows_the_credit_weighted_mean_over_each_texels_uv_neighbou
     assert math.isclose(image[2, 1], 9)
 
 
-def go_condition_run(raft_error_mm=None):
+def go_condition_run(raft_error_mm=None, **kwargs):
     """MATCH is 1 px (20 mm) off everywhere and RAFT's round trip misses by 0.3 px (6 mm), on every pixel. raft_error_mm:
     RAFT's own error as the RAFT accuracy check measured it in the same run, or None if the check didn't run."""
     backward = -constant_flow(*RAFT_FLOW)
     backward[:, 1] = 0.3
     match_flow = constant_flow(*RAFT_FLOW) + torch.tensor([0.6, 0.8])[None, :, None, None]
     measured = None if raft_error_mm is None else (lambda: {'median_mm': raft_error_mm, 'median_px': raft_error_mm / 20})
-    _, sections = collect(match_flow=match_flow, backward=backward, raft_error=measured)
+    _, sections = collect(match_flow=match_flow, backward=backward, raft_error=measured, **kwargs)
     return sections['sliding']['go_condition']
 
 
@@ -448,6 +448,21 @@ def test_the_go_condition_is_judged_against_rafts_measured_error_and_shows_the_r
     # Not met on the error, so the verdict rests on the heatmap, which a researcher has to judge.
     assert go['hotspot']['clear_hotspot'] is None
     assert go['go'] is None
+
+
+def test_a_researchers_judgement_of_no_clear_hotspot_makes_a_failed_error_condition_a_no_go():
+    judgement = 'No clear hotspot in the maps (researcher, #47)'
+    go = go_condition_run(raft_error_mm=15.0, clear_hotspot=False, hotspot_judgement=judgement)
+
+    assert not go['error_condition_met']
+    assert go['hotspot']['clear_hotspot'] is False and go['hotspot']['judgement'] == judgement
+    assert go['go'] is False
+
+
+def test_a_researchers_judgement_of_a_clear_hotspot_is_a_go_without_the_error_condition():
+    go = go_condition_run(raft_error_mm=15.0, clear_hotspot=True, hotspot_judgement='A hotspot on the cheeks')
+
+    assert not go['error_condition_met'] and go['go'] is True
 
 
 def test_an_error_well_above_rafts_measured_error_is_a_go():

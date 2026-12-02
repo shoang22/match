@@ -8,7 +8,9 @@
 #     'sliding.go_condition': the skin end-point error against 1.5x both noise floors, judged against the RAFT check's;
 #   - 'sliding_3d' (configs/match/eval_sequence_sliding_3d_SEN_a_good_morrow.gin): the 12 input cameras' flow triangulated
 #     per texel against MATCH's 3D motion, and the agreeing-camera map (OUT_DIR/sliding_3d_agreeing_cameras.png).
-# The hotspot half of the go condition is a researcher's judgement from the maps; the verdict is recorded on #47.
+# The hotspot half of the go condition is a researcher's judgement from the maps. The bindings below record the judgement on
+# the full run, no clear hotspot, so with the error condition not met 'sliding.go_condition.go' is False (no-go); the verdict
+# is on #47.
 #
 # Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply.
 # Smoke check first (3 frames): add
@@ -21,3 +23,5 @@ OUT_DIR = 'experiments/match/eval_sequence/stage2_gate_SEN_a_good_morrow'
 build_metric_collectors.raft_check = True
 build_metric_collectors.sliding = True
 build_metric_collectors.sliding_3d = True
+build_metric_collectors.clear_hotspot = False
+build_metric_collectors.hotspot_judgement = 'No clear hotspot of sliding in the heatmap or the 3D maps of the full TCE049 run: researcher judgement, stage-2 verdict on #47 (https://github.com/shoang22/match/issues/47#issuecomment-7333298031)'

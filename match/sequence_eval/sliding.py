@@ -109,6 +109,9 @@ class SlidingDiagnostic:
       heatmap_neighbourhood x heatmap_neighbourhood texels around it in the UV grid (a held-out pixel covers several
       texels of the 1024 x 1024 grid, so single texels are noisy and many get no credit), and no data where those
       texels were credited with less blending weight than heatmap_min_weight over the whole run (in pixels).
+    clear_hotspot, hotspot_judgement: the hotspot half of the go condition, a researcher's judgement of the heatmap
+      (and the 3D view's maps), not computed: whether they show a clear hotspot of sliding (None: not judged yet),
+      and who judged it and where it is recorded. Set them to record a judgement made on an earlier run.
 
     Accumulated drift (our own metric, not one from the literature; texel_drift()): per texel and camera, the sum
     over pairs of its credit-weighted signed difference between MATCH's motion and RAFT's flow, so steady creep
@@ -147,9 +150,10 @@ class SlidingDiagnostic:
                        'verdict_uses': the noise floor the verdict is judged against ('raft_accuracy_check' when it
                                        ran, else 'round_trip'), 'reason',
                        'error_condition_met',
-                       'hotspot': {'clear_hotspot': None (a researcher's judgement from the heatmap, not computed),
-                                   'heatmap_file'},
-                       'go': True if error_condition_met, else None: it then rests on the hotspot judgement}
+                       'hotspot': {'clear_hotspot', 'judgement': clear_hotspot and hotspot_judgement as given,
+                                   'heatmap_file', 'note'},
+                       'go': True if error_condition_met, else clear_hotspot: True or False once a researcher has
+                             judged the heatmap, None until then}
     """
 
     # the per-pixel scores pooled over pairs for the motion-size breakdown, and all of them
@@ -164,9 +168,12 @@ class SlidingDiagnostic:
     def __init__(self, areas: list[TexelRegion], opacity_min: float = metric_util.RELIABILITY['opacity_min'],
                  motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
                  out_dir=None, uv_mask: torch.Tensor = None, heatmap_neighbourhood: int = 9,
-                 heatmap_min_weight: float = 1.0, raft_error: Callable = None):
+                 heatmap_min_weight: float = 1.0, raft_error: Callable = None, clear_hotspot: bool = None,
+                 hotspot_judgement: str = None):
         self.areas = areas
         self.raft_error = raft_error
+        self.clear_hotspot = clear_hotspot
+        self.hotspot_judgement = hotspot_judgement
         self.opacity_min = opacity_min
         self.motion = motion
         self.credit = credit
@@ -422,9 +429,10 @@ class SlidingDiagnostic:
         return {'condition': GO_CONDITION, 'area': GO_AREA, 'factor': GO_FACTOR, 'epe_mm': epe_mm,
                 'noise_floors': floors, 'verdict_uses': uses, 'reason': VERDICT_REASON[uses],
                 'error_condition_met': met,
-                'hotspot': {'clear_hotspot': None, 'heatmap_file': heatmap_file,
+                'hotspot': {'clear_hotspot': self.clear_hotspot, 'judgement': self.hotspot_judgement,
+                            'heatmap_file': heatmap_file,
                             'note': "A researcher's judgement from the heatmap (and the 3D view's maps), not computed."},
-                'go': True if met else None}
+                'go': True if met else self.clear_hotspot}
 
     def finish(self):
         summary, heatmap_file = self._summary(), self._write_heatmap()
