@@ -78,3 +78,20 @@ def test_the_tce049_config_runs_the_diagnostic_on_every_frame_of_the_segment_fro
     assert gin.query_parameter('%NFRAMES') == -1
     assert gin.query_parameter('%HELDOUT_CAMERA_IDS') == list(HELDOUT_CAMERAS)
     assert gin.query_parameter('%OUT_DIR') != 'experiments/match/eval_sequence/SEN_a_good_morrow'
+
+
+@pytest.mark.skipif(not (ASSETS / 'pretrained_models/match/uv_res_1024/config_0.gin').is_file(),
+                    reason='assets/ is missing; see the worktree section of CLAUDE.md')
+def test_the_stage_2_gate_config_runs_the_whole_diagnostic_and_judges_it_against_rafts_measured_error(config):
+    from match.sequence_eval.sliding_3d import Sliding3D
+
+    config('configs/match/eval_sequence_stage2_gate_SEN_a_good_morrow.gin')
+
+    collectors = eval_sequence.build_metric_collectors(HELDOUT, areas=AREAS)
+    (diagnostic,) = diagnostics(collectors)
+    (check,) = [c for c in collectors if isinstance(c, RaftAccuracyCheck)]
+    assert diagnostic.raft_error == check.gate
+    assert [c for c in collectors if isinstance(c, Sliding3D)]
+    assert gin.query_parameter('%SEGMENT') == 'SEN_a_good_morrow_to_you_my_boy'
+    assert gin.query_parameter('%NFRAMES') == -1
+    assert gin.query_parameter('%HELDOUT_CAMERA_IDS') == list(HELDOUT_CAMERAS)
