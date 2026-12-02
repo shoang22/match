@@ -1,0 +1,27 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_stage2_gate_SEN_a_good_morrow.gin
+# Stage-2 gate of spec #47 (#56): the full sliding diagnostic in one run of pretrained per-frame MATCH on all 40 frames of
+# TCE049's SEN_a_good_morrow_to_you_my_boy segment.
+#   - 'raft_check' (configs/match/eval_sequence_raft_check_SEN_a_good_morrow.gin): RAFT's error against the exact motion on
+#     MATCH's rendered video of the 3 held-out cameras, which the go condition uses as RAFT's noise floor;
+#   - 'sliding' (configs/match/eval_sequence_sliding_SEN_a_good_morrow.gin): end-point error, round-trip floor,
+#     accumulated drift, motion-size breakdown, per-area numbers and the UV heatmap (OUT_DIR/sliding_heatmap.png), and
+#     'sliding.go_condition': the skin end-point error against 1.5x both noise floors, judged against the RAFT check's;
+#   - 'sliding_3d' (configs/match/eval_sequence_sliding_3d_SEN_a_good_morrow.gin): the 12 input cameras' flow triangulated
+#     per texel against MATCH's 3D motion, and the agreeing-camera map (OUT_DIR/sliding_3d_agreeing_cameras.png).
+# The hotspot half of the go condition is a researcher's judgement from the maps. The bindings below record the judgement on
+# the full run, no clear hotspot, so with the error condition not met 'sliding.go_condition.go' is False (no-go); the verdict
+# is on #47.
+#
+# Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply.
+# Smoke check first (3 frames): add
+#   --gin_bindings "NFRAMES = 3" --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/stage2_gate_smoketest'"
+
+include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-stage2_gate-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/stage2_gate_SEN_a_good_morrow'
+
+build_metric_collectors.raft_check = True
+build_metric_collectors.sliding = True
+build_metric_collectors.sliding_3d = True
+build_metric_collectors.clear_hotspot = False
+build_metric_collectors.hotspot_judgement = 'No clear hotspot of sliding in the heatmap or the 3D maps of the full TCE049 run: researcher judgement, stage-2 verdict on #47 (https://github.com/shoang22/match/issues/47#issuecomment-7333298031)'

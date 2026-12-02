@@ -233,6 +233,14 @@ def raft_flow(frames: torch.Tensor, size: str = 'large', batch_size: int = 8):
     return flows[:len(first)], flows[len(first):]
 
 
+def raft_pair_flow(first: torch.Tensor, second: torch.Tensor, size: str = 'large', batch_size: int = 8):
+    """RAFT flow from each image of first to the matching image of second, (N, 3, H, W) float in [0, 1].
+
+    Returns (N, 2, H, W) in pixels, channels (dx, dy), on first's pixels: pixel p of first[i] moves to p + flow[i](p).
+    """
+    return _raft(first.float(), second.float(), size, batch_size)
+
+
 def _warp(x: torch.Tensor, flow: torch.Tensor) -> torch.Tensor:
     """Sample x (N, C, H, W) at p + flow(p) for each pixel p, bilinear, zeros outside."""
     _, _, h, w = x.shape
@@ -245,7 +253,7 @@ def _warp(x: torch.Tensor, flow: torch.Tensor) -> torch.Tensor:
         align_corners=True)
 
 
-def _consistent(forward: torch.Tensor, backward: torch.Tensor,
+def forward_backward_consistent(forward: torch.Tensor, backward: torch.Tensor,
                 alpha1: float = 0.01, alpha2: float = 0.5) -> torch.Tensor:
     """Forward-backward check on the frame t + 1 grid (Sundaram et al. 2010).
 
@@ -261,7 +269,7 @@ def _consistent(forward: torch.Tensor, backward: torch.Tensor,
     return lhs < rhs
 
 
-def _motion_boundary(flow: torch.Tensor, beta1: float = 0.01, beta2: float = 0.002) -> torch.Tensor:
+def motion_boundary(flow: torch.Tensor, beta1: float = 0.01, beta2: float = 0.002) -> torch.Tensor:
     """Motion-boundary test (Ruder et al. 2016, Eq. 6) for flow (N, 2, H, W) = (u, v).
 
     A pixel is on a motion boundary, where flow is unreliable, if
@@ -278,6 +286,56 @@ def _motion_boundary(flow: torch.Tensor, beta1: float = 0.01, beta2: float = 0.0
     return grad_sq > beta1 * flow.pow(2).sum(1, keepdim=True) + beta2
 
 
+def round_trip_error(flow: torch.Tensor, reverse: torch.Tensor) -> torch.Tensor:
+    """(N, 1, H, W) px: how far pixel p ends up from itself after following flow (N, 2, H, W) to the other frame
+    and reverse back, |flow(p) + reverse(p + flow(p))|, on flow's grid. 0 for perfectly consistent flows."""
+    return (flow + _warp(reverse, flow)).norm(dim=1, keepdim=True)
+
+
+# The reliability mask's thresholds: Sundaram et al.'s forward-backward test, Ruder et al.'s motion-boundary test
+# (both as in Lai et al. 2018's evaluation code), the foreground masks and the rendered opacity.
+RELIABILITY = {'consistency_alpha1': 0.01, 'consistency_alpha2': 0.5, 'boundary_beta1': 0.01,
+               'boundary_beta2': 0.002, 'foreground_min': 0.5, 'warped_foreground_min': 0.999, 'opacity_min': 0.99}
+
+
+def flow_reliability_parts(flow: torch.Tensor, reverse: torch.Tensor, foreground: torch.Tensor,
+                           target_foreground: torch.Tensor, alpha: torch.Tensor = None,
+                           opacity_min: float = RELIABILITY['opacity_min']) -> dict:
+    """The parts of flow_reliability_mask, each (N, 1, H, W) bool on flow's grid, True where the pixel passes:
+    'consistent', 'off_boundary', 'foreground' and, if alpha is given, 'near_opaque'."""
+    parts = {
+        'consistent': forward_backward_consistent(reverse, flow, RELIABILITY['consistency_alpha1'],
+                                                  RELIABILITY['consistency_alpha2']),
+        'off_boundary': ~motion_boundary(flow, RELIABILITY['boundary_beta1'], RELIABILITY['boundary_beta2']),
+        'foreground': ((foreground > RELIABILITY['foreground_min'])
+                       & (_warp((target_foreground > RELIABILITY['foreground_min']).float(), flow)
+                          > RELIABILITY['warped_foreground_min'])),
+    }
+    if alpha is not None:
+        parts['near_opaque'] = alpha > opacity_min
+    return parts
+
+
+def flow_reliability_mask(flow: torch.Tensor, reverse: torch.Tensor, foreground: torch.Tensor,
+                          target_foreground: torch.Tensor, alpha: torch.Tensor = None,
+                          opacity_min: float = RELIABILITY['opacity_min']) -> torch.Tensor:
+    """(N, 1, H, W) bool: the pixels of flow's grid where estimated optical flow is reliable enough to score or train
+    against (spec #47; research note section 5.3). A pixel p is kept when
+      - flow passes the forward-backward test against reverse (Sundaram et al.: following flow(p) and then reverse
+        comes back near p; it fails where p is hidden in the other frame or leaves the image),
+      - it is not on a motion boundary of flow (Ruder et al.'s test, `motion_boundary`),
+      - it is foreground (foreground > 0.5) and lands on foreground of the other frame (target_foreground warped by
+        flow, every bilinear tap foreground),
+      - if alpha is given, the rendered opacity there is above opacity_min, so no texels blend with the background.
+
+    flow: (N, 2, H, W) px from this frame to the other, e.g. RAFT's forward flow; reverse: (N, 2, H, W) from the
+      other frame back, on the other frame's grid. foreground, target_foreground: (N, 1, H, W) masks in [0, 1] of
+      this and the other frame. For the backward direction swap the flows and the masks.
+    """
+    parts = flow_reliability_parts(flow, reverse, foreground, target_foreground, alpha, opacity_min)
+    return functools.reduce(torch.logical_and, parts.values())
+
+
 def flow_aligned_error(frames: torch.Tensor, masks: torch.Tensor, flow=None,
                        reference: torch.Tensor = None, raft_size: str = 'large',
                        raft_batch_size: int = 8) -> TemporalScores:
@@ -288,7 +346,7 @@ def flow_aligned_error(frames: torch.Tensor, masks: torch.Tensor, flow=None,
     of frame t + 1 is valid when it is foreground in mask t + 1, every pixel of
     frame t that the bilinear warp reads from is foreground in mask t (and inside
     the image), the flow passes the forward-backward consistency check, and the
-    backward flow is not on a motion boundary (`_motion_boundary`). Both flow tests
+    backward flow is not on a motion boundary (`motion_boundary`). Both flow tests
     follow Lai et al. 2018's evaluation code. A pair with no valid pixels scores nan.
 
     The flow comes from, in order of precedence:
@@ -314,7 +372,8 @@ def flow_aligned_error(frames: torch.Tensor, masks: torch.Tensor, flow=None,
     warped = _warp(frames[:-1], backward)
     # A warped mask of 1 means every bilinear tap with non-zero weight was foreground.
     warped_mask = _warp(masks[:-1].float(), backward) > 0.999
-    valid = masks[1:] & warped_mask & _consistent(forward, backward) & ~_motion_boundary(backward)
+    valid = (masks[1:] & warped_mask & forward_backward_consistent(forward, backward)
+             & ~motion_boundary(backward))
     return _scores([_masked_mean_abs(frames[i + 1], warped[i], valid[i]) for i in range(n)])
 
 

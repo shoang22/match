@@ -14,7 +14,9 @@ Configs and run command: configs/match/eval_sequence_*.gin.
 Extension points (one place each):
 - how each frame's Gaussian texture is predicted: `build_predictor` (predictors in match/sequence_eval/predictors.py)
 - grid panels: `build_panels` (panel classes in match/sequence_eval/panels.py)
-- metrics: `build_metric_collectors` (collectors in match/sequence_eval/metrics.py)
+- metrics: `build_metric_collectors` (collectors in match/sequence_eval/metrics.py, the RAFT accuracy check
+  in match/sequence_eval/flow_check.py and the sliding diagnostic in match/sequence_eval/sliding.py and
+  sliding_3d.py)
 - outputs: `write_outputs` (helpers in match/sequence_eval/outputs.py)
 """
 import os
@@ -31,11 +33,14 @@ import tqdm
 from match import data
 from match.options import Options
 from match.runner import MatchRunner
+from match.sequence_eval import flow_check
 from match.sequence_eval import metrics as seq_metrics
 from match.sequence_eval import outputs as seq_outputs
 from match.sequence_eval import panels as seq_panels
 from match.sequence_eval import plots as seq_plots
 from match.sequence_eval import predictors as seq_predictors
+from match.sequence_eval import sliding as seq_sliding
+from match.sequence_eval import sliding_3d as seq_sliding_3d
 from match.sequence_eval.context import SequencePlan, build_frame_context
 from match.sequence_eval.frames import (FrameLoadError, SequenceFrames, check_fixed_view_input_camera,
                                         check_heldout_cameras, closest_to_frontal, frame_ids, segment_ids,
@@ -63,14 +68,96 @@ def jitter_region(model) -> seq_metrics.TexelRegion:
     return seq_metrics.TexelRegion(JITTER_REGION, model.texels_in_vertex_group(JITTER_REGION))
 
 
-def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None) -> list[seq_metrics.MetricCollector]:
+# The face areas that correspondence error, the RAFT accuracy check, the sliding diagnostic and its 3D view average
+# over: the template's vertex groups, by the name metrics.json uses. The lips are in fitting_region_skin (#52,
+# frame_pairs.LIPS).
+FACE_AREAS = {'skin': 'fitting_region_skin', 'eyes': 'eyes', 'mouth': 'mouth', 'ears': 'ears'}
+
+
+def face_areas(model) -> list[seq_metrics.TexelRegion]:
+    return [seq_metrics.TexelRegion(area, model.texels_in_vertex_group(group)) for area, group in FACE_AREAS.items()]
+
+
+def registered_texel_positions(model):
+    """(ctx) -> (L, 3) the frame's registered mesh (the batch's 'verts', dataset coordinates, metres) read at every
+    masked texel: barycentric interpolation on the texel's template triangle, as for the p2p loss's targets."""
+    def positions(ctx):
+        return model._masked_uvgridfeats_from_vertfeats(ctx.batch['verts'].float())[0]
+    return positions
+
+
+def registered_meshes_missing(capture):
+    """Why the capture has no registered meshes to score correspondence error against, or None if it has them."""
+    archive = getattr(capture, 'registered_mesh_archive', None)
+    if archive is None:
+        return f'{type(capture).__name__} captures have no registered meshes'
+    if not archive.is_file():
+        return (f'no registered meshes on disk: {archive} is missing (scripts/data/download_ava256.py '
+                '--assets kinematic_tracking)')
+    return None
+
+
+def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
+    """Correspondence error per face area if the capture has registered meshes on disk, else a note saying why not."""
+    missing = registered_meshes_missing(capture)
+    if missing:
+        return seq_metrics.CorrespondenceErrorNotComputed(missing)
+    return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model))
+
+
+@gin.configurable(denylist=['plan', 'jitter_region', 'correspondence', 'areas', 'capture_fps', 'out_dir'])
+def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
+                            correspondence: seq_metrics.MetricCollector = None,
+                            areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False,
+                            capture_fps: int = 90, sliding: bool = False, sliding_3d: bool = False,
+                            out_dir=None, clear_hotspot: bool = None,
+                            hotspot_judgement: str = None) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
-    jitter averages over (all masked texels if None)."""
+    jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
+    (`correspondence_collector`), left out if None. areas: the face areas (`face_areas`). capture_fps: frame IDs
+    per second (eval_sequence's). out_dir: the run's output folder, for collectors that write files of their own.
+
+    raft_check: also run the RAFT accuracy check (match/sequence_eval/flow_check.py, metrics.json's 'raft_check'
+      section) on every face area, from the held-out cameras, at frame steps 1, 2 and 3; it passes or fails on the
+      'skin' area at step 1. Off by default: per frame and frame step it adds a motion render and RAFT-large on the
+      CPU per held-out camera.
+    sliding: also run the sliding diagnostic (match/sequence_eval/sliding.py, metrics.json's 'sliding' section, and
+      the per-texel sliding in out_dir/sliding_texels.npz): MATCH's rendered motion against RAFT on the held-out
+      cameras' real footage, per pair, face area and texel. Off by default: per pair it adds two renders and
+      RAFT-large on the CPU both ways per held-out camera. Its go condition (stage 2's gate) is judged against
+      RAFT's error measured by the RAFT accuracy check when raft_check is on too, else against RAFT's round trip.
+    clear_hotspot, hotspot_judgement: the researcher's judgement of the sliding heatmap, recorded in the go condition
+      (SlidingDiagnostic); None until someone has looked at the maps.
+    sliding_3d: also run the sliding diagnostic's 3D view (match/sequence_eval/sliding_3d.py, metrics.json's
+      'sliding_3d' section, per-texel arrays and UV maps of the agreeing cameras and the 3D difference in out_dir):
+      each texel's motion triangulated from the 12 input cameras' RAFT flow against MATCH's 3D motion. Off by default:
+      per pair it adds a depth render and RAFT-large on the CPU both ways per input camera, and the triangulation.
+    """
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
     # RAFT for the temporal metrics runs on the CPU (~2.5 s per pair): the model still holds the GPU.
-    return [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
+    collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
+    if correspondence is not None:
+        collectors.append(correspondence)
+    check = None
+    if raft_check:
+        if not plan.heldout_camera_ids:
+            raise ValueError('The RAFT accuracy check scores the rendered video of the held-out cameras; this run has '
+                             'no held-out cameras')
+        check = flow_check.RaftAccuracyCheck(areas or [], gate_area='skin', capture_fps=capture_fps)
+        collectors.append(check)
+    if sliding:
+        if not plan.heldout_camera_ids:
+            raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; this run '
+                             'has no held-out cameras')
+        collectors.append(seq_sliding.SlidingDiagnostic(areas or [], out_dir=out_dir,
+                                                        raft_error=check.gate if check else None,
+                                                        clear_hotspot=clear_hotspot,
+                                                        hotspot_judgement=hotspot_judgement))
+    if sliding_3d:
+        collectors.append(seq_sliding_3d.Sliding3D(areas or [], out_dir=out_dir))
+    return collectors
 
 
 def load_sequence(opt, heldout_camera_ids, fixed_view_input_camera=None):
@@ -213,7 +300,9 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
     runner.eval()
 
     panels = build_panels(plan, opt)
-    collectors = build_metric_collectors(plan, jitter_region(runner.get_unwrapped_model()))
+    model = runner.get_unwrapped_model()
+    collectors = build_metric_collectors(plan, jitter_region(model), correspondence_collector(capture, model),
+                                         areas=face_areas(model), capture_fps=capture_fps, out_dir=out_dir)
     video = seq_outputs.GridVideoWriter(out_dir, n_frames=plan.n_output_frames, fps=fps)
     preview = seq_outputs.GridVideoWriter(out_dir, n_frames=len(sequence), fps=preview_fps,
                                           name=seq_outputs.PREVIEW_VIDEO)
