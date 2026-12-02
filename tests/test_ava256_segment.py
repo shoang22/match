@@ -45,6 +45,18 @@ def test_segment_is_applied_before_frame_stride(capture_dir):
     assert frame_ids(framelist) == ['4', '6']
 
 
+def test_first_frame_starts_the_segment_there_before_frame_stride_and_nframes(capture_dir):
+    framelist = AvaSingleCaptureDataset.get_framelist(capture_dir, segment='SEG_b', first_frame='5', nframes=2)
+    assert frame_ids(framelist) == ['5', '6']
+    framelist = AvaSingleCaptureDataset.get_framelist(capture_dir, segment='SEG_b', first_frame='5', frame_stride=2)
+    assert frame_ids(framelist) == ['5', '7']
+
+
+def test_a_first_frame_outside_the_segment_raises_naming_it(capture_dir):
+    with pytest.raises(ValueError, match="'2'.*SEG_b"):
+        AvaSingleCaptureDataset.get_framelist(capture_dir, segment='SEG_b', first_frame='2')
+
+
 def test_unknown_segment_raises_naming_the_segment(capture_dir):
     with pytest.raises(ValueError, match='SEG_missing'):
         AvaSingleCaptureDataset.get_framelist(capture_dir, segment='SEG_missing')

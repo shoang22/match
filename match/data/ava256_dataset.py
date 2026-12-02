@@ -79,14 +79,18 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
     Args:
         capture: The unique identifier of this mugsy capture
         segment: if given, restrict the frame list to this segment (seg_id in frame_list.csv), before frame_stride
+        first_frame: if given, start the frame list at this frame ID (dropping the frames before it), before frame_stride
+          and nframes; with nframes it picks a window of a segment
     """
 
     SCALE_FACTOR = np.array(1./1000, dtype=np.float32)  # converting geometry from mm to m
     SCENE_CENTER = np.array([-0.0604,  0.0295,  0.9933], dtype=np.float32)
 
 
-    def __init__(self, sapiens_segmentation_directory:str ='', segment: Optional[str] = None, **kwargs):
+    def __init__(self, sapiens_segmentation_directory:str ='', segment: Optional[str] = None,
+                 first_frame: Optional[str] = None, **kwargs):
         self.segment = segment  # set before super().__init__, which calls load_metadata
+        self.first_frame = first_frame
         super().__init__(**kwargs)        
         self.ava_original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
         self.sapiens_segmentation_directory = sapiens_segmentation_directory
@@ -130,12 +134,14 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
 
     @staticmethod
     def get_framelist(
-        dataset_dir: Path, nframes: int = -1, frame_stride=1, skip_sequences=[], segment: Optional[str] = None
+        dataset_dir: Path, nframes: int = -1, frame_stride=1, skip_sequences=[], segment: Optional[str] = None,
+        first_frame: Optional[str] = None,
     ) -> pd.DataFrame:
         """
         Load framelist
 
         segment: if given, keep only the frames of this segment (seg_id). Applied before frame_stride.
+        first_frame: if given, drop the frames before this frame ID. Applied after segment, before frame_stride.
         """
 
         # Load frame list; ie, (segment, frame) pairs
@@ -149,6 +155,11 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
                     f"Available segments include: {list(framelist['seg_id'].unique()[:10])}"
                 )
             framelist = segment_frames
+        if first_frame is not None:
+            matches = (framelist['frame_id'] == str(first_frame)).to_numpy().nonzero()[0]
+            if len(matches) == 0:
+                raise ValueError(f"First frame '{first_frame}' is not in segment {segment} of {frame_list_path}.")
+            framelist = framelist.iloc[matches[0]:]
         framelist = framelist.iloc[::frame_stride]
         for s in skip_sequences:
             framelist = framelist[~framelist['seg_id'].str.startswith(s)]
@@ -157,7 +168,8 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         return framelist
     
     def load_metadata(self):
-        self.framelist = self.get_framelist(dataset_dir = self.dir, nframes=self.nframes, frame_stride=self.frame_stride, skip_sequences=self.skip_sequences, segment=self.segment)
+        self.framelist = self.get_framelist(dataset_dir = self.dir, nframes=self.nframes, frame_stride=self.frame_stride, skip_sequences=self.skip_sequences, segment=self.segment,
+                                            first_frame=self.first_frame)
         self.full_framelist = self.get_framelist(dataset_dir = self.dir)
         self.krt_dict = self.load_camera_calibration()
 

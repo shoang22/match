@@ -38,6 +38,7 @@ SUBJECT = 'TCE049'
 SEGMENT = 'SEN_a_good_morrow_to_you_my_boy'
 FRAME_STRIDE = 1  # applied within the segment; the 4TB frame list already has every 12th frame ID (7.5 fps)
 NFRAMES = -1      # all frames of the segment
+FIRST_FRAME = None  # a frame ID of the segment to start at (with NFRAMES, a window of the segment); None = its first frame
 # Frame IDs per second. Ava-256 frame IDs advance 90 times per second: the cameras record at 30 fps and the 4TB tier keeps
 # 7.5 fps (Martinez et al. 2024, Sec. 2.1 and Table 1) while its frame IDs step by 12, so consecutive frames are 2/15 s apart.
 # Only right for segments whose frame IDs step by 12: every 2023 capture (TCE049 included) and every SEN_* segment. The EXP_*
@@ -126,6 +127,7 @@ Options:
           'root_path': %AVA_ROOT,
           'only_subjects': [%SUBJECT],
           'segment': %SEGMENT,
+          'first_frame': %FIRST_FRAME,
           'frame_stride': %FRAME_STRIDE,
           'height': %AVA_HEIGHT,
           'width': %AVA_WIDTH,

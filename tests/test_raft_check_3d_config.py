@@ -76,6 +76,20 @@ def test_the_tce049_config_runs_the_check_and_the_3d_view_on_every_frame_of_the_
 
 @pytest.mark.skipif(not (ASSETS / 'pretrained_models/match/uv_res_1024/config_0.gin').is_file(),
                     reason='assets/ is missing; see the worktree section of CLAUDE.md')
+def test_the_tce049_motion_config_runs_the_stage2_diagnostic_and_the_check_on_a_40_frame_window_of_a_segment(config):
+    config('configs/match/eval_sequence_motion_TCE049.gin', "SEGMENT = 'EXP_head001'", "FIRST_FRAME = '121058'")
+
+    collectors = eval_sequence.build_metric_collectors(PLAN, areas=AREAS)
+    (check,), (view,) = of_type(collectors, RaftAccuracyCheck3D), of_type(collectors, Sliding3D)
+    assert view.raft_error_3d == check.texel_error
+    assert gin.query_parameter('build_metric_collectors.raft_check') is True
+    assert gin.query_parameter('build_metric_collectors.sliding') is True
+    assert gin.query_parameter('%NFRAMES') == 40
+    assert gin.query_parameter('%FIRST_FRAME') == '121058'
+
+
+@pytest.mark.skipif(not (ASSETS / 'pretrained_models/match/uv_res_1024/config_0.gin').is_file(),
+                    reason='assets/ is missing; see the worktree section of CLAUDE.md')
 def test_the_background1_config_runs_the_check_and_the_3d_view_on_every_frame_without_heldout_cameras(config):
     config('configs/match/eval_sequence_raft_check_3d_background1.gin')
 
