@@ -72,3 +72,17 @@ def test_the_tce049_config_runs_the_check_and_the_3d_view_on_every_frame_of_the_
     assert gin.query_parameter('%SEGMENT') == 'SEN_a_good_morrow_to_you_my_boy'
     assert gin.query_parameter('%NFRAMES') == -1
     assert gin.query_parameter('%OUT_DIR') != 'experiments/match/eval_sequence/SEN_a_good_morrow'
+
+
+@pytest.mark.skipif(not (ASSETS / 'pretrained_models/match/uv_res_1024/config_0.gin').is_file(),
+                    reason='assets/ is missing; see the worktree section of CLAUDE.md')
+def test_the_background1_config_runs_the_check_and_the_3d_view_on_every_frame_without_heldout_cameras(config):
+    config('configs/match/eval_sequence_raft_check_3d_background1.gin')
+
+    collectors = eval_sequence.build_metric_collectors(FLICKER_ONLY, areas=AREAS)
+    (check,), (view,) = of_type(collectors, RaftAccuracyCheck3D), of_type(collectors, Sliding3D)
+    assert view.raft_error_3d == check.texel_error
+    assert gin.query_parameter('%CAPTURE_ROOT') == 'data/captures/background 1'
+    assert gin.query_parameter('%HELDOUT_CAMERA_IDS') == []
+    assert gin.query_parameter('%NFRAMES') == -1
+    assert gin.query_parameter('%OUT_DIR') == 'experiments/match/eval_sequence/raft_check_3d_background1'

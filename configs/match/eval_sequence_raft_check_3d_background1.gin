@@ -1,0 +1,18 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_raft_check_3d_background1.gin
+# 3D RAFT accuracy check (#64) on `background 1`: the flicker-only sequence evaluation of pretrained per-frame MATCH on all
+# 30 frames (configs/match/eval_sequence_background1_flicker.gin), plus metrics.json's 'raft_check_3d' and 'sliding_3d'
+# sections, as configs/match/eval_sequence_raft_check_3d_SEN_a_good_morrow.gin runs them on TCE049. Both use the 12 input
+# cameras only, so they need neither held-out cameras nor registered meshes.
+#
+# The capture's frame rate is not recorded: CAPTURE_FPS = 10 is a guess, so the 'fps' of each frame step (1, 2, 3 frames
+# apart) is too. The errors in mm don't depend on it.
+#
+# Same data and steps as configs/match/eval_sequence_background1_flicker.gin. Smoke check first: add
+#   --gin_bindings "NFRAMES = 4" --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/raft_check_3d_background1_smoketest'"
+
+include 'configs/match/eval_sequence_background1_flicker.gin'
+NAME = 'eval_sequence-raft_check_3d-background1'
+OUT_DIR = 'experiments/match/eval_sequence/raft_check_3d_background1'
+
+build_metric_collectors.raft_check_3d = True
+build_metric_collectors.sliding_3d = True
