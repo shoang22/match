@@ -103,7 +103,7 @@ def _grow(mask, radius):
 def motion_edges(flow, radius):
     """(V, 1, H, W) bool: pixels within `radius` px of a motion boundary of flow (V, 2, H, W) by Ruder et al.'s test."""
     # The boundary test flags only the pixel before a jump; grow it to both sides.
-    return _grow(metric_util._motion_boundary(flow), radius)
+    return _grow(metric_util.motion_boundary(flow), radius)
 
 
 def flow_jumps(flow, jump_px, radius):
@@ -143,12 +143,12 @@ class RaftAccuracyCheck:
     above opacity_min, so texels don't blend with the background):
       - 'near_opaque': nothing more;
       - 'motion_edges': more than motion_edge_radius px from a motion boundary of the answer key by Ruder et al.'s
-        test (metric_util._motion_boundary), the test the sliding diagnostic uses on RAFT's own flow; it is tuned
+        test (metric_util.motion_boundary), the test the sliding diagnostic uses on RAFT's own flow; it is tuned
         for noisy estimated flow, and on MATCH's renders it flags most skin with sub-pixel motion (see below);
       - 'exact_key' (the gate's): the texel is visible in the later frame, i.e. the exact forward and backward keys
-        pass the forward-backward test (metric_util._consistent, Sundaram et al.; it also fails texels that leave the
-        image), and it is more than motion_edge_radius px from a jump of the answer key larger than jump_px per px,
-        where texels at different depths blend and RAFT blurs the jump.
+        pass the forward-backward test (metric_util.forward_backward_consistent, Sundaram et al.; it also fails
+        texels that leave the image), and it is more than motion_edge_radius px from a jump of the answer key
+        larger than jump_px per px, where texels at different depths blend and RAFT blurs the jump.
     A pixel belongs to a face area when most of its blending weight is on the area's texels. Per pixel, the
     end-point error |flow - answer| in px is converted to mm with the rendered depth z: px * z / fx.
 
@@ -241,7 +241,7 @@ class RaftAccuracyCheck:
         error_mm = error_px * key.depth_mm / fx_px[:, None, None, None]
         opaque = key.alpha > self.opacity_min
         # The forward-backward test runs on the later frame's grid; with the keys swapped it runs on the earlier's.
-        visible = metric_util._consistent(backward.flow, key.flow)
+        visible = metric_util.forward_backward_consistent(backward.flow, key.flow)
         masks = {'near_opaque': opaque,
                  'motion_edges': opaque & ~motion_edges(key.flow, self.motion_edge_radius),
                  'exact_key': opaque & visible & ~flow_jumps(key.flow, self.jump_px, self.motion_edge_radius)}
