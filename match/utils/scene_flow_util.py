@@ -206,15 +206,27 @@ def depth_visibility(points: Tensor, cameras: Cameras, depth: Tensor, alpha: Ten
         return in_image & (surface_alpha > alpha_min) & ((point_depth - surface_depth).abs() <= tolerance)
 
 
-def rendered_visibility(renderer, gaussians: dict, cameras: Cameras, height: int, width: int, *,
-                        tolerance: float = 0.005, alpha_min: float = 0.5) -> Tensor:
-    """(V, L) bool on the CPU: which of the cameras see each texel of masked Gaussians (1, 1, C, L, 1), by
-    depth_visibility against a depth render of the same Gaussians from those cameras (H x W pixels)."""
+def render_with_visibility(renderer, gaussians: dict, cameras: Cameras, height: int, width: int, *,
+                           tolerance: float = 0.005, alpha_min: float = 0.5) -> tuple[dict, Tensor]:
+    """Masked Gaussians (1, 1, C, L, 1) rendered from the cameras (H x W pixels, on white), and which of the cameras
+    see each texel, by depth_visibility against that render's depth.
+
+    Returns (render_motion's outputs (1, V, ...) on the Gaussians' device, visible (V, L) bool on the CPU).
+    """
     from match.models.gsplat_renderer.motion import drawn_xyz, render_motion
 
     device = gaussians['xyz'].device
     cameras = Cameras(*(x.to(device=device, dtype=torch.float32) for x in cameras))
     out = render_motion(renderer, gaussians, Cameras(*(x[None] for x in cameras)), height, width)
     points = drawn_xyz(gaussians)[0, 0, :, :, 0].T
-    return depth_visibility(points, cameras, out['depth'][0], out['alpha'][0],
-                            tolerance=tolerance, alpha_min=alpha_min).cpu()
+    visible = depth_visibility(points, cameras, out['depth'][0], out['alpha'][0], tolerance=tolerance,
+                               alpha_min=alpha_min)
+    return out, visible.cpu()
+
+
+def rendered_visibility(renderer, gaussians: dict, cameras: Cameras, height: int, width: int, *,
+                        tolerance: float = 0.005, alpha_min: float = 0.5) -> Tensor:
+    """(V, L) bool on the CPU: which of the cameras see each texel of masked Gaussians (1, 1, C, L, 1), by
+    depth_visibility against a depth render of the same Gaussians from those cameras (H x W pixels)."""
+    return render_with_visibility(renderer, gaussians, cameras, height, width, tolerance=tolerance,
+                                  alpha_min=alpha_min)[1]

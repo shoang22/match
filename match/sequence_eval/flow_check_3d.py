@@ -8,6 +8,10 @@ footage (sliding_3d.triangulate_pair): the same reliability mask, with the rende
 depth visibility; the same outlier rejection and at least 3 agreeing cameras. The triangulated motion is scored
 against the exact motion, in mm. This is the 3D counterpart of the RAFT accuracy check (flow_check.py): it says how
 much of the 3D view's difference on real footage RAFT's own error would explain.
+
+Unlike the 2D check, no pixel is dropped for being less than near-opaque (metric_util.flow_reliability_mask's alpha):
+the real run has no rendered opacity to test, and the mask is kept the same in both runs so that their errors
+compare. The rendered opacity is only the foreground (above 0.5), as the real foreground masks are.
 """
 import math
 from dataclasses import replace
@@ -15,7 +19,6 @@ from typing import Callable, NamedTuple
 
 import torch
 
-from match.models.gsplat_renderer.motion import drawn_xyz, render_motion
 from match.sequence_eval.frame_pairs import LIPS, model_renderer, pair_fps
 from match.sequence_eval.metrics import TexelRegion
 from match.sequence_eval.sliding_3d import (TRIANGULATION, VISIBILITY, InputFrame, area_scores, summarize_area,
@@ -33,14 +36,11 @@ class InputRender(NamedTuple):
 
 def render_input_views(renderer, gaussians: dict, frame: InputFrame) -> InputRender:
     """Renders masked Gaussians (1, 1, C, L, 1) from the frame's input cameras at the size of its footage, with
-    each texel's visibility by scene_flow_util.depth_visibility (VISIBILITY) against the render's depth. On the CPU."""
-    device = gaussians['xyz'].device
-    cameras = scene_flow_util.Cameras(*(x.to(device=device, dtype=torch.float32) for x in frame.cameras))
-    out = render_motion(renderer, gaussians, scene_flow_util.Cameras(*(x[None] for x in cameras)),
-                        *frame.images.shape[-2:])
-    visible = scene_flow_util.depth_visibility(drawn_xyz(gaussians)[0, 0, :, :, 0].T, cameras, out['depth'][0],
-                                               out['alpha'][0], **VISIBILITY)
-    return InputRender(out['image'][0].float().clamp(0, 1).cpu(), out['alpha'][0].float().cpu(), visible.cpu())
+    each texel's visibility as the 3D view gets it (scene_flow_util.render_with_visibility with VISIBILITY).
+    Renders on the Gaussians' device and returns CPU tensors."""
+    out, visible = scene_flow_util.render_with_visibility(renderer, gaussians, frame.cameras,
+                                                          *frame.images.shape[-2:], **VISIBILITY)
+    return InputRender(out['image'][0].float().clamp(0, 1).cpu(), out['alpha'][0].float().cpu(), visible)
 
 
 class RaftAccuracyCheck3D:

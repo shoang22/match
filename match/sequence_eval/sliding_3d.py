@@ -176,7 +176,7 @@ def like_for_like(difference_mm: torch.Tensor, raft_error_mm: torch.Tensor, tria
     both = triangulated & raft_error_mm.isfinite()
     difference, error = median(difference_mm[both]), median(raft_error_mm[both])
     return {'n_texels': int(both.sum()), 'difference_mm': difference, 'raft_error_mm': error,
-            'difference_over_raft_error': difference / error if error > 0 else math.nan}
+            'difference_over_raft_error': _ratio(difference, error)}
 
 
 def summarize_like_for_like(pairs: list) -> dict:
@@ -187,7 +187,11 @@ def summarize_like_for_like(pairs: list) -> dict:
     difference = median(torch.tensor([p['difference_mm'] for p in scored]))
     error = median(torch.tensor([p['raft_error_mm'] for p in scored]))
     return {'difference_mm': difference, 'raft_error_mm': error,
-            'difference_over_raft_error': difference / error if error > 0 else math.nan, 'n_pairs': len(scored)}
+            'difference_over_raft_error': _ratio(difference, error), 'n_pairs': len(scored)}
+
+
+def _ratio(difference, error):
+    return difference / error if error > 0 else math.nan
 
 
 class Sliding3D:
@@ -280,7 +284,6 @@ class Sliding3D:
     def _score_pair(self, earlier, later):
         pair = triangulate_pair(earlier, later, self.flow_estimator, self.triangulation, self.chunk, self.device)
         self.camera_ids = pair.camera_ids
-        earlier, later = earlier.select(pair.camera_ids), later.select(pair.camera_ids)
         triangulated, confidence = pair.triangulated, pair.confidence
         match_motion = later.xyz - earlier.xyz
         difference_mm = (pair.motion - match_motion).norm(dim=-1) * MM_PER_WORLD_UNIT

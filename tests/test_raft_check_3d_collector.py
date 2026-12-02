@@ -47,7 +47,8 @@ def test_on_the_surfel_plane_exact_flow_scores_zero_and_texels_seen_by_fewer_tha
                   xyz=first['xyz'] + torch.tensor(shift, device='cuda')[None, None, :, None, None])
     C2W = torch.eye(4).repeat(len(centres), 1, 1)
     C2W[:, 0, 3] = torch.tensor(centres)
-    fxfycxcy = [surfel_plane.camera(crop)[1][0, 0].cpu().expand(len(centres), 4) for crop in ((0.0, 0.0), crop_shift_px)]
+    fxfycxcy = [surfel_plane.camera(crop)[1][0, 0].cpu().expand(len(centres), 4)
+                for crop in ((0.0, 0.0), crop_shift_px)]
     fx_px, fy_px = surfel_plane.FXFYCXCY[0] * surfel_plane.W, surfel_plane.FXFYCXCY[1] * surfel_plane.H
     # Every camera sees the plane move fx * 0.03 / Z = 1.92 px right; the crop moving (2, -1) px moves it by (-2, 1).
     exact = torch.tensor([fx_px * shift[0] / surfel_plane.Z - crop_shift_px[0],
