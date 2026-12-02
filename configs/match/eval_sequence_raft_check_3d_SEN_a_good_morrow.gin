@@ -1,0 +1,22 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_raft_check_3d_SEN_a_good_morrow.gin
+# 3D RAFT accuracy check (#64; spec #47): the full sequence evaluation of pretrained per-frame MATCH on all 40 frames of TCE049's
+# SEN_a_good_morrow_to_you_my_boy segment, plus metrics.json's 'raft_check_3d' and 'sliding_3d' sections.
+#   - 'raft_check_3d': MATCH rendered from the 12 input cameras with each frame's head crop; for each pair of frames 1, 2 and 3
+#     apart (7.5, 3.75 and 2.5 fps), RAFT-large on the rendered views both ways (on the CPU), each texel's motion triangulated
+#     as the 3D view does it (same reliability mask, the rendered opacity as foreground; same depth visibility, outlier rejection
+#     and at least 3 agreeing cameras), and scored against its exact 3D motion in mm, per face area (skin, eyes, mouth, ears; the
+#     lips are in skin), with the agreeing cameras. See RaftAccuracyCheck3D in match/sequence_eval/flow_check_3d.py.
+#   - 'sliding_3d' (configs/match/eval_sequence_sliding_3d_SEN_a_good_morrow.gin): the real footage's triangulated motion
+#     against MATCH's, now with 'raft_check_3d' per area: its difference next to the check's error at 7.5 fps, both on the
+#     texels triangulated in both runs, and their ratio.
+#
+# Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply.
+# Smoke check first (4 frames, so every frame step has a pair): add
+#   --gin_bindings "NFRAMES = 4" --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/raft_check_3d_smoketest'"
+
+include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-raft_check_3d-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/raft_check_3d_SEN_a_good_morrow'
+
+build_metric_collectors.raft_check_3d = True
+build_metric_collectors.sliding_3d = True

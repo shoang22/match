@@ -15,8 +15,8 @@ Extension points (one place each):
 - how each frame's Gaussian texture is predicted: `build_predictor` (predictors in match/sequence_eval/predictors.py)
 - grid panels: `build_panels` (panel classes in match/sequence_eval/panels.py)
 - metrics: `build_metric_collectors` (collectors in match/sequence_eval/metrics.py, the RAFT accuracy check
-  in match/sequence_eval/flow_check.py and the sliding diagnostic in match/sequence_eval/sliding.py and
-  sliding_3d.py)
+  in match/sequence_eval/flow_check.py and flow_check_3d.py, and the sliding diagnostic in
+  match/sequence_eval/sliding.py and sliding_3d.py)
 - outputs: `write_outputs` (helpers in match/sequence_eval/outputs.py)
 """
 import os
@@ -34,6 +34,7 @@ from match import data
 from match.options import Options
 from match.runner import MatchRunner
 from match.sequence_eval import flow_check
+from match.sequence_eval import flow_check_3d
 from match.sequence_eval import metrics as seq_metrics
 from match.sequence_eval import outputs as seq_outputs
 from match.sequence_eval import panels as seq_panels
@@ -68,7 +69,7 @@ def jitter_region(model) -> seq_metrics.TexelRegion:
     return seq_metrics.TexelRegion(JITTER_REGION, model.texels_in_vertex_group(JITTER_REGION))
 
 
-# The face areas that correspondence error, the RAFT accuracy check, the sliding diagnostic and its 3D view average
+# The face areas that correspondence error, the RAFT accuracy checks, the sliding diagnostic and its 3D view average
 # over: the template's vertex groups, by the name metrics.json uses. The lips are in fitting_region_skin (#52,
 # frame_pairs.LIPS).
 FACE_AREAS = {'skin': 'fitting_region_skin', 'eyes': 'eyes', 'mouth': 'mouth', 'ears': 'ears'}
@@ -110,8 +111,8 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
                             correspondence: seq_metrics.MetricCollector = None,
                             areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False,
                             capture_fps: int = 90, sliding: bool = False, sliding_3d: bool = False,
-                            out_dir=None, clear_hotspot: bool = None,
-                            hotspot_judgement: str = None) -> list[seq_metrics.MetricCollector]:
+                            out_dir=None, clear_hotspot: bool = None, hotspot_judgement: str = None,
+                            raft_check_3d: bool = False) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
     jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
@@ -133,6 +134,12 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
       'sliding_3d' section, per-texel arrays and UV maps of the agreeing cameras and the 3D difference in out_dir):
       each texel's motion triangulated from the 12 input cameras' RAFT flow against MATCH's 3D motion. Off by default:
       per pair it adds a depth render and RAFT-large on the CPU both ways per input camera, and the triangulation.
+    raft_check_3d: also run the 3D RAFT accuracy check (match/sequence_eval/flow_check_3d.py, metrics.json's
+      'raft_check_3d' section) on every face area, at frame steps 1, 2 and 3: RAFT on MATCH's rendered input views,
+      triangulated as the 3D view does it, against each texel's exact 3D motion. With sliding_3d on too, the 3D view
+      reports its difference next to this error per area, on the texels triangulated in both. Off by default: per
+      frame it adds a render, and per frame step RAFT-large on the CPU both ways per input camera and the
+      triangulation.
     """
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
@@ -155,8 +162,14 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
                                                         raft_error=check.gate if check else None,
                                                         clear_hotspot=clear_hotspot,
                                                         hotspot_judgement=hotspot_judgement))
+    check_3d = None
+    if raft_check_3d:
+        # Before the 3D view: it reads the check's error on each pair as soon as it scores the pair itself.
+        check_3d = flow_check_3d.RaftAccuracyCheck3D(areas or [], capture_fps=capture_fps)
+        collectors.append(check_3d)
     if sliding_3d:
-        collectors.append(seq_sliding_3d.Sliding3D(areas or [], out_dir=out_dir))
+        collectors.append(seq_sliding_3d.Sliding3D(areas or [], out_dir=out_dir,
+                                                   raft_error_3d=check_3d.texel_error if check_3d else None))
     return collectors
 
 
