@@ -155,6 +155,11 @@ class SlidingDiagnostic:
     # the per-pixel scores pooled over pairs for the motion-size breakdown, and all of them
     POOLED_SCORES = ('epe_px', 'epe_mm', 'round_trip_floor_px', 'round_trip_floor_mm')
     PIXEL_SCORES = POOLED_SCORES + ('round_trip_floor_unchecked_px', 'round_trip_floor_unchecked_mm')
+    # The channels credited to the texels per pair: the texel sums (blending weight, then the weighted end-point
+    # error and round-trip floor in mm; WEIGHT is the first), then _per_camera_differences' channels for the drift.
+    TEXEL_SUMS = slice(0, 3)
+    WEIGHT = 0
+    DRIFT_CHANNELS = slice(3, None)
 
     def __init__(self, areas: list[TexelRegion], opacity_min: float = metric_util.RELIABILITY['opacity_min'],
                  motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
@@ -173,7 +178,7 @@ class SlidingDiagnostic:
         self.previous = None
         self.camera_ids = []
         self.per_pair = {}
-        # per texel, over all pairs: credited weight, and credited end-point error and round-trip floor in mm
+        # per texel, over all pairs: the TEXEL_SUMS channels
         self.texel_sums = None
         # per texel and camera, over all pairs: the sum of signed differences (mm, x and y), of their squared sizes,
         # the credited weight and the number of pairs credited (see texel_drift())
@@ -222,8 +227,8 @@ class SlidingDiagnostic:
                                                    where_scored(pixel_scores['round_trip_floor_mm']),
                                                    self._per_camera_differences(scored, motion.flow - forward,
                                                                                 mm_per_px)], dim=1)).double()
-        self._add_drift(credited[:, 3:])
-        credited = credited[:, :3]
+        self._add_drift(credited[:, self.DRIFT_CHANNELS])
+        credited = credited[:, self.TEXEL_SUMS]
         self.texel_sums = credited if self.texel_sums is None else self.texel_sums + credited
 
         bins = motion_bin(forward)
@@ -338,7 +343,7 @@ class SlidingDiagnostic:
                 entry['n_texels_scored'] = 0
             else:
                 entry.update(self._texel_means(self.texel_sums, area))
-                entry['n_texels_scored'] = int((self.texel_sums[area.texels.cpu(), 0] > 0).sum())
+                entry['n_texels_scored'] = int((self.texel_sums[area.texels.cpu(), self.WEIGHT] > 0).sum())
             summary[area.name] = entry
         return summary
 

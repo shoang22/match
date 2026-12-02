@@ -110,6 +110,9 @@ class Sliding3D:
     """
 
     PAIR_MEDIANS = ('difference_mm', 'match_motion_mm', 'triangulated_motion_mm', 'residual_px')
+    # self.texel_sums' columns: agreeing cameras, triangulated (0 or 1), then CONFIDENCE_SUMS: the confidence and the
+    # confidence-weighted 3D difference (mm)
+    CONFIDENCE_SUMS = slice(2, 4)
 
     def __init__(self, areas: list[TexelRegion], flow_estimator: Callable = None, visibility: Callable = None,
                  uv_mask: torch.Tensor = None, triangulation: dict = None, chunk: int = 2 ** 18, device='cpu',
@@ -220,7 +223,7 @@ class Sliding3D:
             if self.texel_sums is None:
                 entry['texel_difference_mm'] = math.nan
             else:
-                confidence, weighted = self.texel_sums[area.texels.cpu(), 2:].sum(0).tolist()
+                confidence, weighted = self.texel_sums[area.texels.cpu(), self.CONFIDENCE_SUMS].sum(0).tolist()
                 entry['texel_difference_mm'] = weighted / confidence if confidence > 0 else math.nan
             for name in ('agreeing_cameras', 'triangulated_fraction'):
                 values = [s[name] for s in pairs.values() if math.isfinite(s[name])]
