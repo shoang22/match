@@ -68,8 +68,9 @@ def jitter_region(model) -> seq_metrics.TexelRegion:
     return seq_metrics.TexelRegion(JITTER_REGION, model.texels_in_vertex_group(JITTER_REGION))
 
 
-# Correspondence error is averaged per face area: the template's vertex groups, by the name metrics.json uses.
-# Whether the lips are in fitting_region_skin or in mouth is checked by the RAFT accuracy check (#52).
+# The face areas that correspondence error, the RAFT accuracy check, the sliding diagnostic and its 3D view average
+# over: the template's vertex groups, by the name metrics.json uses. The lips are in fitting_region_skin (#52,
+# flow_check.LIPS).
 FACE_AREAS = {'skin': 'fitting_region_skin', 'eyes': 'eyes', 'mouth': 'mouth', 'ears': 'ears'}
 
 

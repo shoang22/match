@@ -1,9 +1,9 @@
 """Scene-flow triangulation: a 3D motion per position from several calibrated cameras' 2D optical flow.
 
-Shared by the sliding diagnostic's 3D view and by the offline build of the scene-flow loss's targets
-(spec #47). Every position is solved independently, all at once, in torch: a position seen by a camera
-projects to pixel p at frame t, the camera's flow moves it to p + flow(p) at frame t+1, and the motion is the
-3D displacement whose projections best match those moved pixels over the cameras that agree.
+Used by the sliding diagnostic's 3D view (spec #47, match/sequence_eval/sliding_3d.py). Every position is solved
+independently, all at once, in torch: a position seen by a camera projects to pixel p at frame t, the camera's flow
+moves it to p + flow(p) at frame t+1, and the motion is the 3D displacement whose projections best match those moved
+pixels over the cameras that agree.
 
 Conventions, those of MATCH's clip batch:
     Cameras: camera-to-world `C2W` (V, 4, 4) with OpenCV axes, and `fxfycxcy` (V, 4) normalised by the image
