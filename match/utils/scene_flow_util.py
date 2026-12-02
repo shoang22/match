@@ -152,3 +152,56 @@ def triangulate_scene_flow(points: Tensor, cameras: Cameras, next_cameras: Camer
     confidence = torch.where(count >= min_inliers, confidence, torch.zeros_like(confidence))
     motion = torch.where(confidence[:, None] > 0, motion, torch.zeros_like(motion))
     return SceneFlow(motion, confidence, inliers, residual_px)
+
+
+def sample_at_points(maps: Tensor, points: Tensor, cameras: Cameras):
+    """Each camera's per-pixel map (V, C, H, W) read at the pixel each position (N, 3) projects into.
+
+    Nearest pixel, so no value mixes two surfaces across an edge. Returns (values (V, N, C), depth (V, N): the
+    positions' camera-space z, in_image (V, N) bool: in front of the camera and inside its image; values are 0
+    elsewhere).
+    """
+    height, width = maps.shape[-2:]
+    cameras = Cameras(*(x.to(dtype=points.dtype, device=points.device) for x in cameras))
+    projection = _project(points, cameras, height, width)
+    column, row = projection.pixels.floor().long().unbind(-1)
+    in_image = (projection.depth > 0) & (column >= 0) & (column < width) & (row >= 0) & (row < height)
+    index = (row.clamp(0, height - 1) * width + column.clamp(0, width - 1))  # (V, N)
+    flat = maps.to(points.device).flatten(2)  # (V, C, H*W)
+    values = torch.gather(flat, 2, index[:, None].expand(-1, flat.shape[1], -1)).transpose(1, 2)
+    values = torch.where(in_image[..., None], values, torch.zeros_like(values))
+    return values, projection.depth, in_image
+
+
+def depth_visibility(points: Tensor, cameras: Cameras, depth: Tensor, alpha: Tensor, *,
+                     tolerance: float = 0.005, alpha_min: float = 0.5) -> Tensor:
+    """(V, N) bool: whether each camera sees each position, by comparing its depth with a depth render.
+
+    A camera sees a position when the position projects into its image onto a drawn pixel (rendered alpha above
+    alpha_min) whose rendered depth is within `tolerance` of the position's own depth, either way: a position
+    behind the drawn surface is hidden by it, and one well in front of it is too transparent to have drawn it.
+
+    points: (N, 3) at the rendered frame, in world units. cameras: the V cameras the depth was rendered from.
+    depth: (V, 1, H, W) camera-space z of the drawn surface, world units (e.g. render_motion's 'depth').
+    alpha: (V, 1, H, W) the render's opacity. tolerance: in world units (default 5 mm in MATCH's metres).
+    """
+    with torch.autocast('cuda', enabled=False):
+        points = points.float()
+        values, point_depth, in_image = sample_at_points(torch.cat([depth, alpha], 1).float(), points, cameras)
+        surface_depth, surface_alpha = values.unbind(-1)
+        return in_image & (surface_alpha > alpha_min) & ((point_depth - surface_depth).abs() <= tolerance)
+
+
+def rendered_visibility(renderer, gaussians: dict, cameras: Cameras, height: int, width: int, *,
+                        tolerance: float = 0.005, alpha_min: float = 0.5) -> Tensor:
+    """(V, L) bool on the CPU: which of the cameras see each texel of masked Gaussians (1, 1, C, L, 1), by
+    depth_visibility against a depth render of the same Gaussians from those cameras (H x W pixels)."""
+    from match.models.gsplat_renderer.motion import render_motion
+
+    device = gaussians['xyz'].device
+    C2W, fxfycxcy = (x.to(device=device, dtype=torch.float32)[None] for x in cameras)
+    out = render_motion(renderer, gaussians, C2W, fxfycxcy, height, width, targets=[])
+    xyz = gaussians['xyz'] + gaussians.get('offset', torch.zeros_like(gaussians['xyz']))
+    points = xyz[0, 0, :, :, 0].T
+    return depth_visibility(points, Cameras(C2W[0], fxfycxcy[0]), out['depth'][0], out['alpha'][0],
+                            tolerance=tolerance, alpha_min=alpha_min).cpu()
