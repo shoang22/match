@@ -1,0 +1,158 @@
+"""The RAFT accuracy check in 3D (#64, spec #47): how accurately RAFT's flow on the 12 input cameras, triangulated per
+texel as the sliding diagnostic's 3D view does it, measures MATCH's 3D motion.
+
+MATCH's prediction is rendered from each frame's input cameras (with the frame's own head crop), so the true 3D
+motion of every texel between two frames is known exactly: X_t - X_{t-s}, its drawn positions. RAFT runs on the
+rendered views, and each texel's motion is triangulated from that flow exactly as the 3D view does it on the real
+footage (sliding_3d.triangulate_pair): the same reliability mask, with the rendered opacity as the foreground; the same
+depth visibility; the same outlier rejection and at least 3 agreeing cameras. The triangulated motion is scored
+against the exact motion, in mm. This is the 3D counterpart of the RAFT accuracy check (flow_check.py): it says how
+much of the 3D view's difference on real footage RAFT's own error would explain.
+"""
+import math
+from dataclasses import replace
+from typing import Callable, NamedTuple
+
+import torch
+
+from match.models.gsplat_renderer.motion import drawn_xyz, render_motion
+from match.sequence_eval.frame_pairs import LIPS, model_renderer, pair_fps
+from match.sequence_eval.metrics import TexelRegion
+from match.sequence_eval.sliding_3d import (TRIANGULATION, VISIBILITY, InputFrame, area_scores, summarize_area,
+                                            triangulate_pair)
+from match.utils import metric_util, scene_flow_util
+from match.utils.math_util import MM_PER_WORLD_UNIT
+
+
+class InputRender(NamedTuple):
+    """MATCH's texels rendered from a frame's input cameras."""
+    images: torch.Tensor  # (V, 3, H, W) on white, in [0, 1]
+    alpha: torch.Tensor  # (V, 1, H, W) rendered opacity
+    visible: torch.Tensor  # (V, L) bool, which cameras see each texel (depth visibility against this render)
+
+
+def render_input_views(renderer, gaussians: dict, frame: InputFrame) -> InputRender:
+    """Renders masked Gaussians (1, 1, C, L, 1) from the frame's input cameras at the size of its footage, with
+    each texel's visibility by scene_flow_util.depth_visibility (VISIBILITY) against the render's depth. On the CPU."""
+    device = gaussians['xyz'].device
+    cameras = scene_flow_util.Cameras(*(x.to(device=device, dtype=torch.float32) for x in frame.cameras))
+    out = render_motion(renderer, gaussians, scene_flow_util.Cameras(*(x[None] for x in cameras)),
+                        *frame.images.shape[-2:])
+    visible = scene_flow_util.depth_visibility(drawn_xyz(gaussians)[0, 0, :, :, 0].T, cameras, out['depth'][0],
+                                               out['alpha'][0], **VISIBILITY)
+    return InputRender(out['image'][0].float().clamp(0, 1).cpu(), out['alpha'][0].float().cpu(), visible.cpu())
+
+
+class RaftAccuracyCheck3D:
+    """RAFT's triangulated 3D motion against MATCH's exact 3D motion per face area, for pairs of source frames 1, 2,
+    ... apart.
+
+    For each pair (t - s, t) and each frame step s in frame_steps: both frames rendered from their own input cameras
+    (`render`); RAFT's forward and backward flow on the rendered views; each texel's motion triangulated from the
+    forward flow at X_{t-s} (sliding_3d.triangulate_pair with `triangulation`, the 3D view's), from the cameras that
+    see it in the render and where its pixel passes the reliability mask (the rendered opacity as the foreground of
+    both frames); and, for every texel with nonzero confidence (at least 3 agreeing cameras), the error
+    |triangulated - (X_t - X_{t-s})| in mm. Skipping frames shows RAFT at lower frame rates (7.5, 3.75 and 2.5 fps
+    for steps 1, 2, 3 of a 7.5 fps segment).
+
+    areas: the face areas (TexelRegion).
+    capture_fps: frame IDs per second, to give each frame step's frame rate.
+    render: (gaussians: masked (1, 1, C, L, 1), frame: InputFrame) -> InputRender, the frame's texels rendered from
+      its input cameras; default: render_input_views with the model's renderer (ctx.runner).
+    flow_estimator: (first, second: (V, 3, H, W)) -> (V, 2, H, W) forward flow; default:
+      metric_util.raft_pair_flow, RAFT-large on the CPU, where the frames are kept.
+    triangulation: keyword arguments of triangulate_scene_flow (default sliding_3d.TRIANGULATION).
+    chunk: texels triangulated at once (bounds the memory). device: where to triangulate.
+
+    JSON section 'raft_check_3d':
+      'units', 'cameras': the input cameras, 'areas': {area: n_texels}, 'lips', 'triangulation', 'visibility', 'mask'
+      'steps': {frame_step: {
+          'fps': the frame rate of its pairs,
+          'per_pair': {frame_id: {'previous_frame', 'n_texels_triangulated',
+                                  'areas': {area: {'n_texels': texels with nonzero confidence,
+                                                   'triangulated_fraction': n_texels / the area's texels,
+                                                   'visible_cameras', 'agreeing_cameras': means over the area's texels,
+                                                   'error_mm', 'exact_motion_mm', 'triangulated_motion_mm',
+                                                   'residual_px': medians over the triangulated texels,
+                                                   'error_mm_weighted': confidence-weighted mean}}}},
+            keyed by the later frame of each pair
+          'summary': {area: {'error_mm', 'exact_motion_mm', 'triangulated_motion_mm', 'residual_px': medians over
+                             pairs of the per-pair medians, 'agreeing_cameras', 'triangulated_fraction': means over
+                             pairs, 'n_pairs', 'worst_pairs' (by error_mm)}}}}
+    """
+
+    PAIR_MEDIANS = ('error_mm', 'exact_motion_mm', 'triangulated_motion_mm', 'residual_px')
+
+    def __init__(self, areas: list[TexelRegion], frame_steps=(1, 2, 3), capture_fps: float = 90,
+                 render: Callable = None, flow_estimator: Callable = None, triangulation: dict = None,
+                 chunk: int = 2 ** 18, device='cpu'):
+        self.areas = areas
+        self.frame_steps = tuple(frame_steps)
+        self.capture_fps = capture_fps
+        self.render = render
+        self.flow_estimator = flow_estimator or metric_util.raft_pair_flow
+        self.triangulation = {**TRIANGULATION, **(triangulation or {})}
+        self.chunk = chunk
+        self.device = device
+        self.window = []  # the last max(frame_steps) frames, rendered
+        self.camera_ids = []
+        self.per_pair = {s: {} for s in self.frame_steps}
+        # pairs of consecutive frames: later frame ID -> (earlier frame ID, (L,) float16 error mm, nan where not
+        # triangulated); float16 keeps a 40-frame run's in under 100 MB
+        self.texel_errors = {}
+
+    def add_frame(self, ctx):
+        if self.render is None:
+            renderer = model_renderer(ctx)
+            self.render = lambda gaussians, frame: render_input_views(renderer, gaussians, frame)
+        frame = InputFrame.from_context(ctx)
+        current = rendered_frame(frame, self.render(ctx.gaussians, frame))
+        for s in self.frame_steps:
+            if len(self.window) >= s:
+                self.per_pair[s][current.frame_id] = self._score_pair(self.window[-s], current, s)
+        self.window = (self.window + [current])[-max(self.frame_steps):]
+
+    def _score_pair(self, earlier, later, step):
+        pair = triangulate_pair(earlier, later, self.flow_estimator, self.triangulation, self.chunk, self.device)
+        self.camera_ids = pair.camera_ids
+        exact = later.xyz - earlier.xyz
+        error_mm = torch.where(pair.triangulated, (pair.motion - exact).norm(dim=-1) * MM_PER_WORLD_UNIT, 0.0)
+        if step == 1:
+            self.texel_errors[later.frame_id] = (earlier.frame_id,
+                                                 torch.where(pair.triangulated, error_mm, math.nan).half())
+        per_texel = {'error_mm': error_mm, 'exact_motion_mm': exact.norm(dim=-1) * MM_PER_WORLD_UNIT,
+                     'triangulated_motion_mm': pair.motion.norm(dim=-1) * MM_PER_WORLD_UNIT,
+                     'residual_px': pair.residual_px}
+        return {'previous_frame': earlier.frame_id, 'n_texels_triangulated': int(pair.triangulated.sum()),
+                'areas': {area.name: area_scores(area.texels.cpu(), pair, per_texel, weighted='error_mm')
+                          for area in self.areas}}
+
+    def texel_error(self, earlier: str, later: str):
+        """(L,) float32: each texel's 3D error in mm on the pair of consecutive frames (earlier, later frame ID), nan
+        where it wasn't triangulated; None unless that pair was scored at frame step 1. The 3D view of the same run
+        (Sliding3D's raft_error_3d) reads it to compare like with like."""
+        previous, error = self.texel_errors.get(later, (None, None))
+        return error.float() if previous == earlier else None
+
+    def _summary(self, per_pair):
+        return {area.name: summarize_area({f: p['areas'][area.name] for f, p in per_pair.items()}, self.PAIR_MEDIANS,
+                                          by='error_mm')
+                for area in self.areas}
+
+    def finish(self):
+        steps = {str(s): {'fps': pair_fps(per_pair, self.capture_fps), 'per_pair': per_pair,
+                          'summary': self._summary(per_pair)}
+                 for s, per_pair in self.per_pair.items()}
+        return {'raft_check_3d': {
+            'units': "mm (3D error and motion); px (reprojection residual)",
+            'cameras': self.camera_ids, 'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS,
+            'triangulation': self.triangulation, 'visibility': VISIBILITY,
+            'mask': {**metric_util.RELIABILITY, 'foreground': "MATCH's rendered opacity in both frames"},
+            'steps': steps,
+        }}
+
+
+def rendered_frame(frame: InputFrame, render: InputRender) -> InputFrame:
+    """The frame with MATCH's render in place of its footage: the rendered views as its images, the rendered opacity
+    as its foreground masks, and the render's visibility."""
+    return replace(frame, images=render.images, masks=render.alpha, visible=render.visible)

@@ -101,6 +101,16 @@ def median(x):
     return float(x.float().quantile(0.5)) if x.numel() else math.nan
 
 
+
+def pair_fps(per_pair: dict, capture_fps: float):
+    """The frame rate of pairs {later frame ID: {'previous_frame': ID, ...}}, from the frame IDs' median gap and
+    capture_fps (frame IDs per second); None for non-numeric IDs or no pairs."""
+    try:
+        gaps = [int(later) - int(p['previous_frame']) for later, p in per_pair.items()]
+    except ValueError:
+        return None
+    return capture_fps / median(torch.tensor(gaps, dtype=torch.float64)) if gaps else None
+
 # Where the lips are: the face areas come from the template's vertex groups, and the lips are not their own group.
 LIPS = ("The lips are in 'skin' (vertex group fitting_region_skin). The template's 'mouth' vertex group is only the "
         "inner lip line and the faces spanning the mouth opening, so 'mouth' scores what shows between the lips.")

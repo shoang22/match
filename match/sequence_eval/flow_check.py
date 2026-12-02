@@ -12,7 +12,8 @@ import torch
 import torch.nn.functional as tF
 
 from match.sequence_eval.frame_pairs import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, by_motion_size,
-                                             median, model_renderer, motion_bin, render_answer_key, summarize_pairs)
+                                             median, model_renderer, motion_bin, pair_fps, render_answer_key,
+                                             summarize_pairs)
 from match.sequence_eval.metrics import TexelRegion
 from match.utils import metric_util
 
@@ -174,14 +175,6 @@ class RaftAccuracyCheck:
                       for name, mask in masks.items()},
         }
 
-    def _fps(self, per_pair):
-        """The frame rate of the pairs, from the frame IDs' median gap; None for non-numeric IDs or no pairs."""
-        try:
-            gaps = [int(later) - int(p['previous_frame']) for later, p in per_pair.items()]
-        except ValueError:
-            return None
-        return self.capture_fps / median(torch.tensor(gaps, dtype=torch.float64)) if gaps else None
-
     def _summary(self, per_pair):
         return {name: {area.name: summarize_pairs({f: p['masks'][name][area.name] for f, p in per_pair.items()},
                                                   ('median_px', 'median_mm'), by='median_mm')
@@ -207,7 +200,8 @@ class RaftAccuracyCheck:
                 'median_mm': gated['median_mm'], 'threshold_mm': self.threshold_mm}
 
     def finish(self):
-        steps = {str(s): {'fps': self._fps(per_pair), 'per_pair': per_pair, 'summary': self._summary(per_pair),
+        steps = {str(s): {'fps': pair_fps(per_pair, self.capture_fps), 'per_pair': per_pair,
+                          'summary': self._summary(per_pair),
                           'motion_size': self._motion_size(s)}
                  for s, per_pair in self.per_pair.items()}
         gate = self.gate()

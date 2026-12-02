@@ -192,3 +192,43 @@ def test_the_agreeing_cameras_are_written_as_a_uv_map(capture, tmp_path):
     assert texels['uv_mask'].shape == (20, 20) and len(texels['cameras']) == V
     for name in ('agreeing_cameras_map', 'difference_map'):
         assert (tmp_path / files[name]).stat().st_size > 0
+
+
+def test_next_to_the_3d_raft_check_it_reports_its_difference_over_raft_error_on_texels_triangulated_in_both(capture):
+    # The real run can't triangulate texels 0-9 (seen by 2 cameras); the rendered run of the 3D RAFT check didn't
+    # triangulate texels 10-19. Only texels 20 on are scored in both. RAFT's error there is 0.5 mm; the texels left
+    # out have 100 mm of RAFT error (0-9) or 50 mm of extra MATCH motion (10-19), so they'd show if counted.
+    visible = torch.ones(V, N, dtype=torch.bool)
+    visible[2:, :10] = False
+    skin = areas(capture)[0].texels
+    extra = torch.where(skin[:, None], torch.tensor([1.5, 0.0, 0.0]), torch.tensor([0.0, 0.0, 3.0]))
+    extra[10:20] = torch.tensor([50.0, 0.0, 0.0])
+    raft_error_mm = torch.full((N,), 0.5)
+    raft_error_mm[:10] = 100.0
+    raft_error_mm[10:20] = float('nan')
+    asked = []
+
+    def raft_error_3d(earlier, later):
+        asked.append((earlier, later))
+        return raft_error_mm
+
+    _, section = collect(capture, capture.true_motion + extra, visible=visible, raft_error_3d=raft_error_3d)
+
+    assert asked == [(FRAMES[0], FRAMES[1])]
+    like_for_like = pair(section, 'skin')['raft_check_3d']
+    assert like_for_like['n_texels'] == int(skin[20:].sum())
+    assert like_for_like['difference_mm'] == pytest.approx(1.5, abs=0.01)
+    assert like_for_like['raft_error_mm'] == pytest.approx(0.5)
+    assert like_for_like['difference_over_raft_error'] == pytest.approx(3.0, abs=0.03)
+    summary = section['summary']['eyes']['raft_check_3d']
+    assert summary['difference_mm'] == pytest.approx(3.0, abs=0.01)
+    assert summary['raft_error_mm'] == pytest.approx(0.5)
+    assert summary['difference_over_raft_error'] == pytest.approx(6.0, abs=0.06)
+    assert summary['n_pairs'] == 1
+
+
+def test_without_the_3d_raft_check_there_is_no_ratio(capture):
+    _, section = collect(capture, capture.true_motion)
+
+    assert pair(section)['raft_check_3d'] is None
+    assert section['summary']['skin']['raft_check_3d'] is None
