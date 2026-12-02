@@ -146,11 +146,12 @@ class Sliding3D:
         self.previous = current
 
     def _triangulate(self, earlier, later, forward, visible):
-        """triangulate_scene_flow over the texels seen by enough cameras, in chunks; the rest get zero confidence."""
+        """triangulate_scene_flow over the texels seen by enough cameras, in chunks; the rest get zero confidence and
+        no agreeing cameras."""
         n_cameras, n_texels = visible.shape
         motion = torch.zeros(n_texels, 3)
         confidence, residual_px = torch.zeros(n_texels), torch.zeros(n_texels)
-        inliers = visible.clone()
+        inliers = torch.zeros_like(visible)
         candidates = (visible.sum(0) >= self.triangulation['min_inliers']).nonzero()[:, 0]
         for chunk in candidates.split(self.chunk):
             result = scene_flow_util.triangulate_scene_flow(

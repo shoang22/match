@@ -137,13 +137,29 @@ def test_agreeing_cameras_leave_out_unseen_cameras_and_a_corrupted_one(capture):
     collector, section = collect(capture, capture.true_motion, forward=forward, backward=backward, visible=visible)
 
     agreeing = collector.texel_triangulation()['agreeing_cameras']
-    assert (agreeing[:10] == 2).all()
     assert (agreeing[10:20] == 10).all()
     assert (agreeing[20:] == 11).all()
     assert section['per_pair'][FRAMES[1]]['n_texels_triangulated'] == N - 10
     n_skin_seen = int(areas(capture)[0].texels[10:].sum())
     assert pair(section, 'skin')['n_texels'] == n_skin_seen
     assert pair(section, 'skin')['difference_mm'] == pytest.approx(0, abs=0.01)
+
+
+def test_texels_seen_by_too_few_cameras_to_triangulate_have_no_agreeing_cameras(capture):
+    # Texels 0-9 are seen by cameras 0 and 1 only: no motion is solved from them, so no camera agrees on it.
+    visible = torch.ones(V, N, dtype=torch.bool)
+    visible[2:, :10] = False
+
+    collector, section = collect(capture, capture.true_motion, visible=visible)
+
+    texels = collector.texel_triangulation()
+    assert (texels['agreeing_cameras'][:10] == 0).all()
+    assert (texels['triangulated_fraction'][:10] == 0).all()
+    assert (texels['agreeing_cameras'][10:] == V).all()
+    skin = areas(capture)[0].texels
+    n_skin, n_skin_unsolved = int(skin.sum()), int(skin[:10].sum())
+    assert n_skin_unsolved > 0
+    assert pair(section, 'skin')['agreeing_cameras'] == pytest.approx(V * (n_skin - n_skin_unsolved) / n_skin)
 
 
 def test_cameras_whose_flow_fails_the_reliability_mask_dont_take_part(capture):
