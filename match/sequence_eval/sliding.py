@@ -61,8 +61,8 @@ def credit_to_texels(renderer, frame: MotionFrame, values: torch.Tensor, device=
     n_texels = gaussians['xyz'].shape[-2]
     channels = torch.zeros(1, 1, values.shape[1], n_texels, 1, device=device, requires_grad=True)
     with torch.enable_grad():
-        out = renderer.render(gaussians, frame.C2W[None].to(device), frame.fxfycxcy[None].to(device), frame.height,
-                              frame.width, features=channels)
+        out = renderer.render(gaussians, *frame.batched_cameras(device), frame.height, frame.width,
+                              features=channels)
         weighted = out['features'][0].float() * (out['alpha'][0].detach().float() * values.to(device).float())
         (grad,) = torch.autograd.grad(weighted.sum(), channels)
     return grad[0, 0, :, :, 0].T.cpu()
@@ -166,7 +166,7 @@ class SlidingDiagnostic:
         self.heatmap_neighbourhood = heatmap_neighbourhood
         self.heatmap_min_weight = heatmap_min_weight
         self.previous = None
-        self.cameras = []
+        self.camera_ids = []
         self.per_pair = {}
         # per texel, over all pairs: credited weight, and credited end-point error and noise floor in mm
         self.texel_sums = None
@@ -188,7 +188,7 @@ class SlidingDiagnostic:
         if current.real is None or current.masks is None:
             raise ValueError('The sliding diagnostic compares with the real footage of the held-out cameras; frame '
                              f'{current.frame_id} has none')
-        self.cameras = current.cameras
+        self.camera_ids = current.camera_ids
         if self.previous is not None:
             self.per_pair[current.frame_id] = self._score_pair(self.previous, current)
         self.previous = current
@@ -198,8 +198,7 @@ class SlidingDiagnostic:
         motion = self.motion(earlier, later, regions)
         forward = self.flow_estimator(earlier.real, later.real)
         backward = self.flow_estimator(later.real, earlier.real)
-        fx_px = earlier.fxfycxcy[:, 0] * earlier.width
-        mm_per_px = motion.depth_mm / fx_px[:, None, None, None]
+        mm_per_px = motion.depth_mm / earlier.fx_px[:, None, None, None]
         epe_px = (motion.flow - forward).norm(dim=1, keepdim=True)
         noise_px = metric_util.round_trip_error(forward, backward)
         pixel_scores = {'epe_px': epe_px, 'epe_mm': epe_px * mm_per_px,
@@ -288,9 +287,9 @@ class SlidingDiagnostic:
           'weight': (L, V) the credited weight per camera; 'n_pairs': (L, V) the pairs in which it was credited.
         """
         if self.drift_sums is None:
-            n_texels, n_cameras = (self.areas[0].texels.numel() if self.areas else 0), len(self.cameras)
+            n_texels, n_cameras = (self.areas[0].texels.numel() if self.areas else 0), len(self.camera_ids)
             empty = torch.zeros(n_texels, n_cameras, dtype=torch.float64)
-            return {'cameras': list(self.cameras), 'drift_mm': torch.zeros(n_texels, n_cameras, 2, dtype=torch.float64),
+            return {'cameras': list(self.camera_ids), 'drift_mm': torch.zeros(n_texels, n_cameras, 2, dtype=torch.float64),
                     'drift_size_mm': empty[:, 0] + math.nan, 'random_walk_mm': empty[:, 0] + math.nan,
                     'weight': empty, 'n_pairs': empty.long()}
         weight = self.drift_weight
@@ -300,7 +299,7 @@ class SlidingDiagnostic:
         def over_cameras(per_camera):
             return torch.where(seen, (per_camera * weight).sum(1) / total.clamp_min(1e-300), math.nan)
 
-        return {'cameras': list(self.cameras), 'drift_mm': self.drift_sums,
+        return {'cameras': list(self.camera_ids), 'drift_mm': self.drift_sums,
                 'drift_size_mm': over_cameras(self.drift_sums.norm(dim=-1)),
                 'random_walk_mm': over_cameras(self.drift_squares.sqrt()),
                 'weight': weight, 'n_pairs': self.drift_pairs}
@@ -402,7 +401,7 @@ class SlidingDiagnostic:
                           neighbourhood=n, min_weight=self.heatmap_min_weight,
                           areas={a.name: a.texels for a in self.areas},
                           vmax={RATIO_PANEL: math.sqrt(max(len(self.per_pair), 1))},
-                          title=f'Sliding per texel over {len(self.per_pair)} pairs, cameras {", ".join(self.cameras)}: '
+                          title=f'Sliding per texel over {len(self.per_pair)} pairs, cameras {", ".join(self.camera_ids)}: '
                                 f'credit-weighted mean over {n} x {n} texels')
         return HEATMAP_FILE
 
@@ -437,7 +436,7 @@ class SlidingDiagnostic:
         summary, heatmap_file = self._summary(), self._write_heatmap()
         return {'sliding': {
             'units': "px and mm (px converted with MATCH's rendered depth)",
-            'cameras': self.cameras, 'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS,
+            'cameras': self.camera_ids, 'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS,
             'mask': {**metric_util.RELIABILITY, 'opacity_min': self.opacity_min,
                      'region_weight_min': REGION_WEIGHT_MIN},
             'per_pair': self.per_pair, 'summary': summary, 'drift': self._drift_summary(),

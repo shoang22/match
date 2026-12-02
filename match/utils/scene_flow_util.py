@@ -29,6 +29,7 @@ from match.utils.geo_util import invert_c2w
 
 
 class Cameras(NamedTuple):
+    """Calibrated cameras in the conventions above; (B, V, ...) where a batch of them is rendered."""
     C2W: Tensor       # (V, 4, 4) camera to world
     fxfycxcy: Tensor  # (V, 4) normalised by width and height
 
@@ -212,8 +213,8 @@ def rendered_visibility(renderer, gaussians: dict, cameras: Cameras, height: int
     from match.models.gsplat_renderer.motion import drawn_xyz, render_motion
 
     device = gaussians['xyz'].device
-    C2W, fxfycxcy = (x.to(device=device, dtype=torch.float32)[None] for x in cameras)
-    out = render_motion(renderer, gaussians, C2W, fxfycxcy, height, width, targets=[])
+    cameras = Cameras(*(x.to(device=device, dtype=torch.float32) for x in cameras))
+    out = render_motion(renderer, gaussians, Cameras(*(x[None] for x in cameras)), height, width)
     points = drawn_xyz(gaussians)[0, 0, :, :, 0].T
-    return depth_visibility(points, Cameras(C2W[0], fxfycxcy[0]), out['depth'][0], out['alpha'][0],
+    return depth_visibility(points, cameras, out['depth'][0], out['alpha'][0],
                             tolerance=tolerance, alpha_min=alpha_min).cpu()

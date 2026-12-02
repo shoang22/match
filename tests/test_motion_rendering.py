@@ -7,6 +7,7 @@ import torch
 
 from match.models.gsplat_renderer.gsplat_renderer import GSplatRenderer
 from match.models.gsplat_renderer.motion import MotionTarget, render_motion
+from match.utils.scene_flow_util import Cameras
 from surfel_plane import FXFYCXCY, H, W, Z, camera, plane
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='the Gaussian rasterizer needs CUDA')
@@ -58,10 +59,8 @@ def shifted(gaussians, shift):
 
 def motion(gaussians, xyz_next, crop_shift_px=(0.0, 0.0)):
     """Renders frame t's Gaussians with the texels' motion into frame t+1, whose head crop moved by crop_shift_px."""
-    C2W, fxfycxcy = camera()
-    C2W_next, fxfycxcy_next = camera(crop_shift_px)
-    return render_motion(GSplatRenderer(twoDgs=True), gaussians, C2W, fxfycxcy, H, W,
-                         targets=[MotionTarget(xyz_next, C2W_next, fxfycxcy_next)])
+    return render_motion(GSplatRenderer(twoDgs=True), gaussians, Cameras(*camera()), H, W,
+                         target=MotionTarget(xyz_next, Cameras(*camera(crop_shift_px))))
 
 
 @pytest.mark.parametrize('shift, crop_shift_px', [
@@ -75,7 +74,7 @@ def test_every_texel_shifted_sideways_renders_as_the_shift_projected_into_the_ca
 
     out = motion(gaussians, shifted(gaussians, shift), crop_shift_px)
 
-    (flow,) = out['flow']
+    flow = out['flow']
     assert flow.shape == (1, 1, 2, H, W)
     on_plane = opaque(out)
     assert on_plane.all()  # the plane fills the image
@@ -99,7 +98,7 @@ def test_texels_moving_away_from_the_camera_shrink_towards_the_principal_point()
     centre = render(gaussians, features=gaussians['xyz'])['features'][0, 0]
     u, v = cx + fx * centre[0] / centre[2], cy + fy * centre[1] / centre[2]
     shrink = Z / (Z + dz) - 1
-    (flow,) = out['flow']
+    flow = out['flow']
     torch.testing.assert_close(flow[0, 0, 0], (u - cx) * shrink, atol=1e-3, rtol=0)
     torch.testing.assert_close(flow[0, 0, 1], (v - cy) * shrink, atol=1e-3, rtol=0)
 
@@ -111,6 +110,6 @@ def test_motion_is_zero_where_no_texel_is_drawn():
 
     empty = out['alpha'][0, 0, 0] < 1e-4
     assert empty.sum() > 100
-    (flow,) = out['flow']
+    flow = out['flow']
     assert torch.isfinite(flow).all() and torch.isfinite(out['depth']).all()
     assert flow[0, 0][:, empty].abs().max() == 0

@@ -118,7 +118,7 @@ class RaftAccuracyCheck:
         self.answer_key = answer_key
         self.flow_estimator = flow_estimator or metric_util.raft_pair_flow
         self.window = []  # the last max(frame_steps) frames
-        self.cameras = []
+        self.camera_ids = []
         self.per_pair = {s: {} for s in self.frame_steps}
         # (step, mask, area) -> the scored pixels' (motion bin, error px, error mm), one entry per pair
         self.pooled = {}
@@ -138,7 +138,7 @@ class RaftAccuracyCheck:
             renderer = ctx.runner.get_unwrapped_model().gs_renderer
             self.answer_key = lambda earlier, later, regions: render_answer_key(renderer, earlier, later, regions)
         current = MotionFrame.from_context(ctx)
-        self.cameras = current.cameras
+        self.camera_ids = current.camera_ids
         for s in self.frame_steps:
             if len(self.window) >= s:
                 self.per_pair[s][current.frame_id] = self._score_pair(self.window[-s], current, s)
@@ -150,8 +150,7 @@ class RaftAccuracyCheck:
         backward = self.answer_key(later, earlier, regions)
         flow = self.flow_estimator(earlier.images, later.images)
         error_px = (flow - key.flow).norm(dim=1, keepdim=True)  # (V, 1, H, W)
-        fx_px = earlier.fxfycxcy[:, 0] * earlier.width
-        error_mm = error_px * key.depth_mm / fx_px[:, None, None, None]
+        error_mm = error_px * key.depth_mm / earlier.fx_px[:, None, None, None]
         opaque = key.alpha > self.opacity_min
         # The forward-backward test runs on the later frame's grid; with the keys swapped it runs on the earlier's.
         visible = metric_util.forward_backward_consistent(backward.flow, key.flow)
@@ -173,7 +172,7 @@ class RaftAccuracyCheck:
         return {
             'previous_frame': earlier.frame_id,
             'n_opaque': {area: int((opaque & pixels).sum()) for area, pixels in in_area.items()},
-            'masks': {name: {area: _scores(error_px, error_mm, mask & pixels, earlier.cameras)
+            'masks': {name: {area: _scores(error_px, error_mm, mask & pixels, earlier.camera_ids)
                              for area, pixels in in_area.items()}
                       for name, mask in masks.items()},
         }
@@ -233,7 +232,7 @@ class RaftAccuracyCheck:
                  for s, per_pair in self.per_pair.items()}
         gate = self.gate()
         return {'raft_check': {
-            'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS, 'cameras': self.cameras,
+            'areas': {a.name: int(a.texels.sum()) for a in self.areas}, 'lips': LIPS, 'cameras': self.camera_ids,
             'masks': self.masks, 'steps': steps, 'gate': gate,
             'pass': bool(gate['median_mm'] <= self.threshold_mm),
         }}

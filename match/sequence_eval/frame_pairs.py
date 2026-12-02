@@ -15,6 +15,7 @@ import torch
 from match.models.gsplat_renderer.motion import MotionTarget, render_motion
 from match.sequence_eval.context import FrameContext
 from match.utils.math_util import MM_PER_WORLD_UNIT
+from match.utils.scene_flow_util import Cameras
 
 # The Gaussian keys the renderer draws; a frame keeps only these.
 RENDERED_KEYS = ('xyz', 'rgb', 'scale', 'rotation', 'opacity', 'uv')
@@ -29,9 +30,8 @@ class MotionFrame:
     """What a pair-wise motion score keeps of one source frame (on the CPU) until the next frame arrives."""
     frame_id: str
     gaussians: dict  # masked Gaussians (1, 1, C, L, 1), RENDERED_KEYS only
-    cameras: list  # held-out camera IDs, in config order
-    C2W: torch.Tensor  # (V, 4, 4)
-    fxfycxcy: torch.Tensor  # (V, 4), normalised by the crop's W, H
+    camera_ids: list  # held-out camera IDs, in config order
+    cameras: Cameras  # (V, 4, 4) and (V, 4), normalised by the crop's W, H
     images: torch.Tensor  # (V, 3, H, W) MATCH's render on white, in [0, 1]
     real: torch.Tensor = None  # (V, 3, H, W) the real footage, background as captured (None if the context has none)
     masks: torch.Tensor = None  # (V, 1, H, W) the real foreground masks in [0, 1] (None if the context has none)
@@ -46,9 +46,9 @@ class MotionFrame:
         return cls(
             frame_id=ctx.frame_id,
             gaussians={k: v.detach().cpu() for k, v in ctx.gaussians.items() if k in RENDERED_KEYS},
-            cameras=list(ctx.heldout),
-            C2W=torch.stack([v.C2W for v in views]).detach().float().cpu(),
-            fxfycxcy=torch.stack([v.fxfycxcy for v in views]).detach().float().cpu(),
+            camera_ids=list(ctx.heldout),
+            cameras=Cameras(torch.stack([v.C2W for v in views]).detach().float().cpu(),
+                            torch.stack([v.fxfycxcy for v in views]).detach().float().cpu()),
             images=torch.stack([v.pred for v in views]).detach().float().cpu(),
             real=stacked([v.real for v in views]),
             masks=stacked([v.mask for v in views]),
@@ -61,6 +61,15 @@ class MotionFrame:
     @property
     def width(self):
         return self.images.shape[-1]
+
+    @property
+    def fx_px(self):
+        """(V,) each camera's focal length in pixels along x."""
+        return self.cameras.fxfycxcy[:, 0] * self.width
+
+    def batched_cameras(self, device):
+        """The cameras as one batch (1, V, ...) on device, as the renderer takes them."""
+        return Cameras(*(x[None].to(device) for x in self.cameras))
 
 
 class AnswerKey(NamedTuple):
@@ -78,12 +87,10 @@ def render_answer_key(renderer, earlier: MotionFrame, later: MotionFrame, region
     regions: (R, L) bool, the texels of each region, rendered as one channel each.
     """
     gaussians = {k: v.to(device) for k, v in earlier.gaussians.items()}
-    target = MotionTarget(later.gaussians['xyz'].to(device), later.C2W[None].to(device),
-                          later.fxfycxcy[None].to(device))
-    out = render_motion(renderer, gaussians, earlier.C2W[None].to(device), earlier.fxfycxcy[None].to(device),
-                        earlier.height, earlier.width, targets=[target],
-                        features=regions.to(device, torch.float32)[None, None, :, :, None])
-    return AnswerKey(flow=out['flow'][0][0].cpu(), alpha=out['alpha'][0].cpu(),
+    target = MotionTarget(later.gaussians['xyz'].to(device), later.batched_cameras(device))
+    out = render_motion(renderer, gaussians, earlier.batched_cameras(device), earlier.height, earlier.width,
+                        target=target, features=regions.to(device, torch.float32)[None, None, :, :, None])
+    return AnswerKey(flow=out['flow'][0].cpu(), alpha=out['alpha'][0].cpu(),
                      depth_mm=out['depth'][0].cpu() * MM_PER_WORLD_UNIT, regions=out['features'][0].cpu())
 
 

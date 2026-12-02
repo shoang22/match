@@ -76,7 +76,7 @@ def collect(capture, match_motion_mm, forward=None, backward=None, visible=None,
         return forward if first[0, 0, 0, 0] < second[0, 0, 0, 0] else backward
 
     def fake_visibility(frame):
-        assert frame.xyz.shape == (N, 3) and frame.C2W.shape == (V, 4, 4)
+        assert frame.xyz.shape == (N, 3) and frame.cameras.C2W.shape == (V, 4, 4)
         return visible
 
     points_m = capture.points.double() / 1000

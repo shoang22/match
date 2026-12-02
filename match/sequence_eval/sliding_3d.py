@@ -45,10 +45,9 @@ VISIBILITY = {'tolerance': 0.005, 'alpha_min': 0.5}
 class InputFrame:
     """What the 3D view keeps of one source frame (on the CPU) until the next frame arrives."""
     frame_id: str
-    cameras: list  # input camera IDs
+    camera_ids: list  # input camera IDs
     xyz: torch.Tensor  # (L, 3) MATCH's texel positions, world units
-    C2W: torch.Tensor  # (V, 4, 4)
-    fxfycxcy: torch.Tensor  # (V, 4), normalised by the crop's W, H
+    cameras: scene_flow_util.Cameras  # (V, 4, 4) and (V, 4), normalised by the crop's W, H
     images: torch.Tensor  # (V, 3, H, W) the real footage in [0, 1]
     masks: torch.Tensor  # (V, 1, H, W) foreground masks in [0, 1]
     visible: torch.Tensor = None  # (V, L) bool, which cameras see each texel (depth visibility)
@@ -56,21 +55,18 @@ class InputFrame:
     @classmethod
     def from_context(cls, ctx):
         batch = ctx.batch
-        return cls(frame_id=ctx.frame_id, cameras=[str(c) for c in batch['camera'][0].tolist()],
+        return cls(frame_id=ctx.frame_id, camera_ids=[str(c) for c in batch['camera'][0].tolist()],
                    xyz=drawn_xyz(ctx.gaussians)[0, 0, :, :, 0].T.detach().float().cpu(),
-                   C2W=batch['C2W'][0].detach().float().cpu(), fxfycxcy=batch['fxfycxcy'][0].detach().float().cpu(),
+                   cameras=scene_flow_util.Cameras(batch['C2W'][0].detach().float().cpu(),
+                                                   batch['fxfycxcy'][0].detach().float().cpu()),
                    images=batch['image'][0].detach().float().cpu(), masks=batch['mask'][0].detach().float().cpu())
 
-    @property
-    def camera_set(self):
-        return scene_flow_util.Cameras(self.C2W, self.fxfycxcy)
-
-    def select(self, cameras):
-        """The frame seen by `cameras` only (IDs, in that order)."""
-        index = torch.tensor([self.cameras.index(c) for c in cameras])
-        return InputFrame(self.frame_id, list(cameras), self.xyz, self.C2W[index], self.fxfycxcy[index],
-                          self.images[index], self.masks[index],
-                          None if self.visible is None else self.visible[index])
+    def select(self, camera_ids):
+        """The frame seen by those cameras only (IDs, in that order)."""
+        index = torch.tensor([self.camera_ids.index(c) for c in camera_ids])
+        return InputFrame(self.frame_id, list(camera_ids), self.xyz,
+                          scene_flow_util.Cameras(*(x[index] for x in self.cameras)), self.images[index],
+                          self.masks[index], None if self.visible is None else self.visible[index])
 
 
 class Sliding3D:
@@ -126,7 +122,7 @@ class Sliding3D:
         self.device = device
         self.out_dir = out_dir
         self.previous = None
-        self.cameras = []
+        self.camera_ids = []
         self.per_pair = {}
         # per texel, over all pairs: agreeing cameras, pairs triangulated, confidence, confidence * difference (mm)
         self.texel_sums = None
@@ -139,7 +135,7 @@ class Sliding3D:
             current.visible = self.visibility(current).cpu()
         else:
             current.visible = scene_flow_util.rendered_visibility(
-                ctx.runner.get_unwrapped_model().gs_renderer, ctx.gaussians, current.camera_set,
+                ctx.runner.get_unwrapped_model().gs_renderer, ctx.gaussians, current.cameras,
                 *current.images.shape[-2:], **VISIBILITY)
         if self.previous is not None:
             self.per_pair[current.frame_id] = self._score_pair(self.previous, current)
@@ -154,20 +150,20 @@ class Sliding3D:
         candidates = (visible.sum(0) >= self.triangulation['min_inliers']).nonzero()[:, 0]
         for chunk in candidates.split(self.chunk):
             result = scene_flow_util.triangulate_scene_flow(
-                earlier.xyz[chunk].to(self.device), earlier.camera_set, later.camera_set, forward.to(self.device),
+                earlier.xyz[chunk].to(self.device), earlier.cameras, later.cameras, forward.to(self.device),
                 visible[:, chunk].to(self.device), **self.triangulation)
             motion[chunk], confidence[chunk] = result.motion.cpu(), result.confidence.cpu()
             inliers[:, chunk], residual_px[chunk] = result.inliers.cpu(), result.residual_px.cpu()
         return motion, confidence, inliers, residual_px
 
     def _score_pair(self, earlier, later):
-        cameras = [c for c in earlier.cameras if c in later.cameras]
-        earlier, later = earlier.select(cameras), later.select(cameras)
-        self.cameras = cameras
+        camera_ids = [c for c in earlier.camera_ids if c in later.camera_ids]
+        earlier, later = earlier.select(camera_ids), later.select(camera_ids)
+        self.camera_ids = camera_ids
         forward = self.flow_estimator(earlier.images, later.images)
         backward = self.flow_estimator(later.images, earlier.images)
         reliable = metric_util.flow_reliability_mask(forward, backward, earlier.masks, later.masks)
-        on_reliable, _, _ = scene_flow_util.sample_at_points(reliable.float(), earlier.xyz, earlier.camera_set)
+        on_reliable, _, _ = scene_flow_util.sample_at_points(reliable.float(), earlier.xyz, earlier.cameras)
         visible = earlier.visible & (on_reliable[..., 0] > 0.5)
 
         motion, confidence, inliers, residual_px = self._triangulate(earlier, later, forward, visible)
@@ -244,11 +240,11 @@ class Sliding3D:
         np.savez_compressed(out_dir / TEXELS_FILE, n_pairs=len(self.per_pair),
                             **{k: v.numpy().astype(np.float32) for k, v in texels.items()},
                             **{f'area_{a.name}': a.texels.cpu().numpy() for a in self.areas},
-                            cameras=np.array(self.cameras),
+                            cameras=np.array(self.camera_ids),
                             **({} if self.uv_mask is None else {'uv_mask': self.uv_mask.cpu().numpy()}))
         files = {'texels': TEXELS_FILE, 'agreeing_cameras_map': None, 'difference_map': None}
         if self.uv_mask is not None:
-            write_maps(out_dir, self.uv_mask, texels, len(self.cameras),
+            write_maps(out_dir, self.uv_mask, texels, len(self.camera_ids),
                        {a.name: a.texels.cpu() for a in self.areas})
             files.update(agreeing_cameras_map=AGREEING_CAMERAS_MAP, difference_map=DIFFERENCE_MAP)
         return files
@@ -256,7 +252,7 @@ class Sliding3D:
     def finish(self):
         return {'sliding_3d': {
             'units': "mm (3D motion); px (reprojection residual)",
-            'cameras': self.cameras, 'areas': {a.name: int(a.texels.sum()) for a in self.areas},
+            'cameras': self.camera_ids, 'areas': {a.name: int(a.texels.sum()) for a in self.areas},
             'triangulation': self.triangulation, 'visibility': VISIBILITY, 'mask': metric_util.RELIABILITY,
             'per_pair': self.per_pair, 'summary': self._summary(), 'files': self._write_files(),
         }}
