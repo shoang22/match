@@ -232,3 +232,31 @@ def test_without_the_3d_raft_check_there_is_no_ratio(capture):
 
     assert pair(section)['raft_check_3d'] is None
     assert section['summary']['skin']['raft_check_3d'] is None
+
+
+# --- Against MATCH's motion smoothed over each texel's UV neighbourhood ------------------------------------------------
+
+def test_against_matchs_smoothed_motion_jitter_between_neighbouring_texels_drops_out_of_the_3d_difference(capture):
+    from match.sequence_eval.frame_pairs import uv_smoothed
+    from tests.test_raft_check_3d_collector import checker_motion
+    uv_mask = torch.ones(20, 20, dtype=torch.bool)
+    jitter = checker_motion(20, 0.5)
+    match_motion = capture.true_motion + jitter  # RAFT sees the true motion; MATCH's texels jitter about it
+
+    def raft_error_3d(earlier, later, smoothing=None):
+        return torch.full((N,), 0.4 if smoothing is None else 0.1)
+
+    _, section = collect(capture, match_motion, uv_mask=uv_mask, motion_smoothing=(3,), raft_error_3d=raft_error_3d)
+
+    groups = [a.texels for a in areas(capture)]
+    expected = (capture.true_motion.double()
+                - uv_smoothed(match_motion.double(), uv_mask, 3, groups=groups)).norm(dim=1)
+    skin = groups[0]
+    assert pair(section)['difference_mm'] == pytest.approx(0.5, abs=1e-2)
+    assert pair(section)['difference_mm_smoothed_3'] == pytest.approx(expected[skin].quantile(0.5).item(), abs=1e-2)
+    like = pair(section)['raft_check_3d_smoothed']['3']
+    assert like['raft_error_mm'] == pytest.approx(0.1)
+    assert like['difference_mm'] == pytest.approx(pair(section)['difference_mm_smoothed_3'], abs=1e-6)
+    summary = section['summary']['skin']['raft_check_3d_smoothed']['3']
+    assert summary['difference_over_raft_error'] == pytest.approx(like['difference_mm'] / 0.1, rel=1e-6)
+    assert section['summary']['skin']['raft_check_3d']['raft_error_mm'] == pytest.approx(0.4)

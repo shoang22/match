@@ -24,7 +24,7 @@ import torch
 from match.models.gsplat_renderer.motion import drawn_xyz
 from match.sequence_eval import uv_maps
 from match.sequence_eval.frame_pairs import (median, model_renderer, model_uv_mask, n_texels, summarize_pairs,
-                                             write_texel_arrays)
+                                             uv_smoothed, write_texel_arrays)
 from match.sequence_eval.metrics import TexelRegion
 from match.utils import metric_util, scene_flow_util
 from match.utils.math_util import MM_PER_WORLD_UNIT
@@ -251,8 +251,14 @@ class Sliding3D:
 
     def __init__(self, areas: list[TexelRegion], flow_estimator: Callable = None, visibility: Callable = None,
                  uv_mask: torch.Tensor = None, triangulation: dict = None, chunk: int = 2 ** 18, device='cpu',
-                 out_dir=None, raft_error_3d: Callable = None):
+                 out_dir=None, raft_error_3d: Callable = None, motion_smoothing=()):
+        """motion_smoothing: UV neighbourhood sizes n (odd); for each, MATCH's motion is also compared after averaging
+        it over each texel's n x n UV neighbourhood within its face area (frame_pairs.uv_smoothed): each area's pair
+        scores and summary get 'difference_mm_smoothed_<n>' and, next to the 3D RAFT check (raft_error_3d called
+        with smoothing=n), 'raft_check_3d_smoothed': {n: like for like}."""
         self.areas = areas
+        self.motion_smoothing = tuple(motion_smoothing)
+        self.pair_medians = self.PAIR_MEDIANS + tuple(f'difference_mm_smoothed_{n}' for n in self.motion_smoothing)
         self.raft_error_3d = raft_error_3d
         self.flow_estimator = flow_estimator or metric_util.raft_pair_flow
         self.visibility = visibility
@@ -268,7 +274,7 @@ class Sliding3D:
         self.texel_sums = None
 
     def add_frame(self, ctx):
-        if self.uv_mask is None and self.out_dir is not None:
+        if self.uv_mask is None and (self.out_dir is not None or self.motion_smoothing):
             self.uv_mask = model_uv_mask(ctx)
         current = InputFrame.from_context(ctx)
         if self.visibility is not None:
@@ -299,6 +305,14 @@ class Sliding3D:
                      'residual_px': pair.residual_px}
         raft_error_mm = (None if self.raft_error_3d is None
                          else self.raft_error_3d(earlier.frame_id, later.frame_id))
+        smoothed_differences, smoothed_raft_errors = {}, {}
+        for n in self.motion_smoothing:
+            smoothed = uv_smoothed(match_motion, self.uv_mask, n, [a.texels for a in self.areas])
+            smoothed_differences[n] = torch.where(triangulated,
+                                                  (pair.motion - smoothed).norm(dim=-1) * MM_PER_WORLD_UNIT, 0.0)
+            per_texel[f'difference_mm_smoothed_{n}'] = smoothed_differences[n]
+            smoothed_raft_errors[n] = (None if self.raft_error_3d is None
+                                       else self.raft_error_3d(earlier.frame_id, later.frame_id, smoothing=n))
         areas = {}
         for area in self.areas:
             texels = area.texels.cpu()
@@ -306,6 +320,12 @@ class Sliding3D:
             areas[area.name]['raft_check_3d'] = (
                 None if raft_error_mm is None
                 else like_for_like(difference_mm, raft_error_mm.cpu().float(), texels & triangulated))
+            if self.motion_smoothing:
+                areas[area.name]['raft_check_3d_smoothed'] = {
+                    str(n): (None if smoothed_raft_errors[n] is None else
+                             like_for_like(smoothed_differences[n], smoothed_raft_errors[n].cpu().float(),
+                                           texels & triangulated))
+                    for n in self.motion_smoothing}
         return {'previous_frame': earlier.frame_id, 'n_texels_triangulated': int(triangulated.sum()), 'areas': areas}
 
     def texel_triangulation(self) -> dict:
@@ -325,7 +345,7 @@ class Sliding3D:
     def _summary(self):
         summary = {}
         for area in self.areas:
-            entry = summarize_area({f: p['areas'][area.name] for f, p in self.per_pair.items()}, self.PAIR_MEDIANS,
+            entry = summarize_area({f: p['areas'][area.name] for f, p in self.per_pair.items()}, self.pair_medians,
                                    by='difference_mm')
             if self.texel_sums is None:
                 entry['texel_difference_mm'] = math.nan
@@ -334,6 +354,11 @@ class Sliding3D:
                 entry['texel_difference_mm'] = weighted / confidence if confidence > 0 else math.nan
             entry['raft_check_3d'] = None if self.raft_error_3d is None else summarize_like_for_like(
                 [p['areas'][area.name]['raft_check_3d'] for p in self.per_pair.values()])
+            if self.motion_smoothing:
+                entry['raft_check_3d_smoothed'] = {
+                    str(n): summarize_like_for_like([p['areas'][area.name]['raft_check_3d_smoothed'][str(n)]
+                                                     for p in self.per_pair.values()])
+                    for n in self.motion_smoothing}
             summary[area.name] = entry
         return summary
 

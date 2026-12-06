@@ -12,8 +12,8 @@ import torch
 import torch.nn.functional as tF
 
 from match.sequence_eval.frame_pairs import (LIPS, MOTION_BIN_EDGES_PX, REGION_WEIGHT_MIN, MotionFrame, by_motion_size,
-                                             median, model_renderer, motion_bin, pair_fps, render_answer_key,
-                                             summarize_pairs)
+                                             median, model_renderer, model_uv_mask, motion_bin, pair_fps,
+                                             render_answer_key, summarize_pairs, with_smoothed_motion)
 from match.sequence_eval.metrics import TexelRegion
 from match.utils import metric_util
 
@@ -71,6 +71,12 @@ class RaftAccuracyCheck:
     unambiguous. A real motion edge in the exact key is a jump far above that pixel-to-pixel variation.
 
     areas: the face areas (TexelRegion), rendered as one channel each in the answer key's render.
+    motion_smoothing: UV neighbourhood sizes n (odd); for each, pairs at frame step 1 are also scored on the gate mask against MATCH's motion averaged
+      over each texel's n x n UV neighbourhood within its face area (frame_pairs.uv_smoothed). RAFT's flow is smooth, so
+      motion that differs from one texel to the next counts as error against the exact motion; against the smoothed
+      motion it doesn't. uv_mask: the masked texels' UV cells (default: the run's model's).
+      Per pair at step 1: 'smoothed': {n: {area: scores}}; per step: 'smoothed_summary': {n: {area: summary}};
+      in the gate: 'smoothed': {n: median_mm on the gate area}.
     gate_area: the area whose median at frame step 1 decides pass or fail.
     capture_fps: frame IDs per second, to give each frame step's frame rate.
     answer_key: (earlier, later: MotionFrame, regions (R, L) bool) -> AnswerKey; default: render_answer_key with
@@ -102,7 +108,7 @@ class RaftAccuracyCheck:
     def __init__(self, areas: list[TexelRegion], gate_area: str = 'skin', frame_steps=(1, 2, 3),
                  capture_fps: float = 90, threshold_mm: float = 1.0, opacity_min: float = 0.99,
                  motion_edge_radius: int = 2, jump_px: float = 1.0, answer_key: Callable = None,
-                 flow_estimator: Callable = None):
+                 flow_estimator: Callable = None, motion_smoothing=(), uv_mask: torch.Tensor = None):
         if gate_area not in [a.name for a in areas]:
             raise ValueError(f'The gate area {gate_area!r} is not one of the areas {[a.name for a in areas]}')
         if 1 not in frame_steps:
@@ -117,6 +123,8 @@ class RaftAccuracyCheck:
         self.jump_px = jump_px
         self.answer_key = answer_key
         self.flow_estimator = flow_estimator or metric_util.raft_pair_flow
+        self.motion_smoothing = tuple(motion_smoothing)
+        self.uv_mask = uv_mask
         self.window = []  # the last max(frame_steps) frames
         self.camera_ids = []
         self.per_pair = {s: {} for s in self.frame_steps}
@@ -137,6 +145,8 @@ class RaftAccuracyCheck:
         if self.answer_key is None:
             renderer = model_renderer(ctx)
             self.answer_key = lambda earlier, later, regions: render_answer_key(renderer, earlier, later, regions)
+        if self.motion_smoothing and self.uv_mask is None:
+            self.uv_mask = model_uv_mask(ctx)
         current = MotionFrame.from_context(ctx)
         self.camera_ids = current.camera_ids
         for s in self.frame_steps:
@@ -167,8 +177,16 @@ class RaftAccuracyCheck:
                 # float16 keeps the pooled errors of a 40-frame run in a few hundred MB
                 self.pooled.setdefault((step, name, area), []).append(
                     (bins[scored].to(torch.int8), error_px[scored].half(), error_mm[scored].half()))
+        smoothed = {}
+        for n in (self.motion_smoothing if step == 1 else ()):
+            smoothed_later = with_smoothed_motion(earlier, later, self.uv_mask, n, [a.texels for a in self.areas])
+            smoothed_px = (flow - self.answer_key(earlier, smoothed_later, regions).flow).norm(dim=1, keepdim=True)
+            smoothed_mm = smoothed_px * key.depth_mm / earlier.fx_px[:, None, None, None]
+            smoothed[str(n)] = {area: _scores(smoothed_px, smoothed_mm, masks[self.GATE_MASK] & pixels,
+                                              earlier.camera_ids) for area, pixels in in_area.items()}
         return {
             'previous_frame': earlier.frame_id,
+            'smoothed': smoothed,
             'n_opaque': {area: int((opaque & pixels).sum()) for area, pixels in in_area.items()},
             'masks': {name: {area: _scores(error_px, error_mm, mask & pixels, earlier.camera_ids)
                              for area, pixels in in_area.items()}
@@ -196,12 +214,23 @@ class RaftAccuracyCheck:
         'threshold_mm'}, RAFT's median error on the gate area at frame step 1 under GATE_MASK. The sliding diagnostic
         of the same run reads it as RAFT's measured error (its go condition's noise floor)."""
         gated = self._summary(self.per_pair[1])[self.GATE_MASK][self.gate_area]
+        smoothed = self._smoothed_summary(self.per_pair[1])
         return {'area': self.gate_area, 'frame_step': 1, 'mask': self.GATE_MASK, 'median_px': gated['median_px'],
-                'median_mm': gated['median_mm'], 'threshold_mm': self.threshold_mm}
+                'median_mm': gated['median_mm'], 'threshold_mm': self.threshold_mm,
+                'smoothed': {n: areas[self.gate_area]['median_mm'] for n, areas in smoothed.items()}}
+
+    def _smoothed_summary(self, per_pair):
+        """{n: {area: summary}} of the pairs' errors against the motion smoothed over n x n UV neighbourhoods."""
+        return {str(n): {area.name: summarize_pairs({f: p['smoothed'][str(n)][area.name] for f, p in per_pair.items()
+                                                     if str(n) in p['smoothed']},
+                                                    ('median_px', 'median_mm'), by='median_mm')
+                         for area in self.areas}
+                for n in self.motion_smoothing}
 
     def finish(self):
         steps = {str(s): {'fps': pair_fps(per_pair, self.capture_fps), 'per_pair': per_pair,
                           'summary': self._summary(per_pair),
+                          'smoothed_summary': self._smoothed_summary(per_pair) if s == 1 else {},
                           'motion_size': self._motion_size(s)}
                  for s, per_pair in self.per_pair.items()}
         gate = self.gate()

@@ -1,0 +1,23 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_smoothing_SEN_a_good_morrow.gin
+# The smoothing test (#47): is RAFT's measured error, the stage-2 noise floor, partly MATCH's texel-to-texel jitter?
+# The stage-2 diagnostic (2D RAFT check, sliding) and the 3D RAFT check with the 3D view on all 40 frames of TCE049
+# SEN_a_good_morrow_to_you_my_boy, each also scored against MATCH's motion averaged over every texel's n x n UV
+# neighbourhood within its face area (n = 3, 5, 9), at frame step 1 only. RAFT's flow is smooth, so motion that changes
+# from one texel to the next counts as RAFT's error against the exact motion and not against the smoothed one.
+# metrics.json: 'raft_check' (per pair 'smoothed', 'smoothed_summary', gate 'smoothed'), 'sliding' ('epe_mm_smoothed_<n>'),
+# 'raft_check_3d' ('error_mm_smoothed_<n>', 'removed_motion_mm_<n>') and 'sliding_3d' ('difference_mm_smoothed_<n>',
+# 'raft_check_3d_smoothed').
+#
+# Same setup as configs/match/eval_sequence_SEN_a_good_morrow.gin. Smoke check first: add
+#   --gin_bindings "NFRAMES = 3" --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/smoothing_smoketest'"
+
+include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-smoothing_SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/smoothing_SEN_a_good_morrow'
+
+build_metric_collectors.raft_check = True
+build_metric_collectors.sliding = True
+build_metric_collectors.sliding_3d = True
+build_metric_collectors.raft_check_3d = True
+build_metric_collectors.motion_smoothing = (3, 5, 9)
+build_metric_collectors.raft_check_frame_steps = (1,)

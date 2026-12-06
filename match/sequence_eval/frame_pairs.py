@@ -7,11 +7,12 @@ match/models/gsplat_renderer/motion.py), the RAFT accuracy check's answer key an
 motion.
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numpy as np
 import torch
+import torch.nn.functional as tF
 
 from match.models.gsplat_renderer.motion import MotionTarget, render_motion
 from match.sequence_eval.context import FrameContext
@@ -94,6 +95,44 @@ def render_answer_key(renderer, earlier: MotionFrame, later: MotionFrame, region
                         target=target, features=regions.to(device, torch.float32)[None, None, :, :, None])
     return AnswerKey(flow=out['flow'][0].cpu(), alpha=out['alpha'][0].cpu(),
                      depth_mm=out['depth'][0].cpu() * MM_PER_WORLD_UNIT, regions=out['features'][0].cpu())
+
+
+def uv_smoothed(values: torch.Tensor, uv_mask: torch.Tensor, neighbourhood: int, groups: list = None) -> torch.Tensor:
+    """(L, C) values, each texel's replaced by the mean over the texels in the neighbourhood x neighbourhood UV cells
+    around it (odd neighbourhood; 1 leaves the values as they are).
+
+    The masked texels are uv_mask's True cells (uv_res, uv_res) in row-major order. groups: disjoint (L,) bool masks,
+    e.g. the face areas' texels; a texel is averaged only over texels of its own group, and the texels in no group
+    form one more group, so that motion doesn't blend across the edge of an area (lips and teeth).
+    """
+    if neighbourhood <= 1:
+        return values
+    if neighbourhood % 2 == 0:
+        raise ValueError(f'The neighbourhood must be odd, got {neighbourhood}')
+    uv_mask = uv_mask.cpu()
+    values64 = values.cpu().double()
+    groups = [g.cpu() for g in (groups or [])]
+    rest = ~torch.stack(groups).any(0) if groups else torch.ones(values.shape[0], dtype=torch.bool)
+    out = values64.clone()
+    for group in groups + [rest]:
+        if not group.any():
+            continue
+        grid = torch.zeros(values64.shape[1] + 1, *uv_mask.shape, dtype=torch.float64)
+        grid[:-1][:, uv_mask] = torch.where(group[:, None], values64, 0.0).T
+        grid[-1][uv_mask] = group.double()
+        pooled = tF.avg_pool2d(grid[None], neighbourhood, stride=1, padding=neighbourhood // 2)[0]
+        sums, weight = pooled[:-1][:, uv_mask].T, pooled[-1][uv_mask]
+        out[group] = sums[group] / weight[group, None]
+    return out.to(values.dtype).to(values.device)
+
+
+def with_smoothed_motion(earlier: MotionFrame, later: MotionFrame, uv_mask: torch.Tensor, neighbourhood: int,
+                         groups: list = None) -> MotionFrame:
+    """The later frame with each texel at its earlier position plus its motion smoothed over its UV neighbourhood
+    (uv_smoothed), so that the motion rendered between the two frames carries no texel-to-texel jitter."""
+    first, second = (f.gaussians['xyz'][0, 0, :, :, 0].T for f in (earlier, later))
+    moved = first + uv_smoothed((second - first).double(), uv_mask, neighbourhood, groups).to(first.dtype)
+    return replace(later, gaussians={**later.gaussians, 'xyz': moved.T[None, None, :, :, None]})
 
 
 def median(x):

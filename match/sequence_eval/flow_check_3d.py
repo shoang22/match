@@ -19,7 +19,7 @@ from typing import Callable, NamedTuple
 
 import torch
 
-from match.sequence_eval.frame_pairs import LIPS, model_renderer, pair_fps
+from match.sequence_eval.frame_pairs import LIPS, model_renderer, model_uv_mask, pair_fps, uv_smoothed
 from match.sequence_eval.metrics import TexelRegion
 from match.sequence_eval.sliding_3d import (TRIANGULATION, VISIBILITY, InputFrame, area_scores, summarize_area,
                                             triangulate_pair)
@@ -63,6 +63,12 @@ class RaftAccuracyCheck3D:
       metric_util.raft_pair_flow, RAFT-large on the CPU, where the frames are kept.
     triangulation: keyword arguments of triangulate_scene_flow (default sliding_3d.TRIANGULATION).
     chunk: texels triangulated at once (bounds the memory). device: where to triangulate.
+    motion_smoothing: UV neighbourhood sizes n (odd); for each, the pair is also scored against MATCH's motion averaged
+      over each texel's n x n UV neighbourhood within its face area (frame_pairs.uv_smoothed). RAFT's flow is smooth, so
+      motion that differs from one texel to the next counts as error against the exact motion; against the smoothed
+      motion it doesn't. uv_mask: the masked texels' UV cells (default: the run's model's).
+      Each area's pair scores and summary then also have 'error_mm_smoothed_<n>' and 'removed_motion_mm_<n>' (the
+      median size of what the smoothing took out of the exact motion).
 
     JSON section 'raft_check_3d':
       'units', 'cameras': the input cameras, 'areas': {area: n_texels}, 'lips', 'triangulation', 'visibility', 'mask'
@@ -85,8 +91,13 @@ class RaftAccuracyCheck3D:
 
     def __init__(self, areas: list[TexelRegion], frame_steps=(1, 2, 3), capture_fps: float = 90,
                  render: Callable = None, flow_estimator: Callable = None, triangulation: dict = None,
-                 chunk: int = 2 ** 18, device='cpu'):
+                 chunk: int = 2 ** 18, device='cpu', motion_smoothing=(), uv_mask: torch.Tensor = None):
         self.areas = areas
+        self.motion_smoothing = tuple(motion_smoothing)
+        self.uv_mask = uv_mask
+        self.pair_medians = self.PAIR_MEDIANS + tuple(name for n in self.motion_smoothing
+                                                      for name in (f'error_mm_smoothed_{n}', f'removed_motion_mm_{n}'))
+        self.texel_errors_smoothed = {n: {} for n in self.motion_smoothing}
         self.frame_steps = tuple(frame_steps)
         self.capture_fps = capture_fps
         self.render = render
@@ -105,6 +116,8 @@ class RaftAccuracyCheck3D:
         if self.render is None:
             renderer = model_renderer(ctx)
             self.render = lambda gaussians, frame: render_input_views(renderer, gaussians, frame)
+        if self.motion_smoothing and self.uv_mask is None:
+            self.uv_mask = model_uv_mask(ctx)
         frame = InputFrame.from_context(ctx)
         current = rendered_frame(frame, self.render(ctx.gaussians, frame))
         for s in self.frame_steps:
@@ -123,19 +136,30 @@ class RaftAccuracyCheck3D:
         per_texel = {'error_mm': error_mm, 'exact_motion_mm': exact.norm(dim=-1) * MM_PER_WORLD_UNIT,
                      'triangulated_motion_mm': pair.motion.norm(dim=-1) * MM_PER_WORLD_UNIT,
                      'residual_px': pair.residual_px}
+        for n in self.motion_smoothing:
+            smoothed = uv_smoothed(exact, self.uv_mask, n, [a.texels for a in self.areas])
+            smoothed_error = torch.where(pair.triangulated,
+                                         (pair.motion - smoothed).norm(dim=-1) * MM_PER_WORLD_UNIT, 0.0)
+            per_texel[f'error_mm_smoothed_{n}'] = smoothed_error
+            per_texel[f'removed_motion_mm_{n}'] = (exact - smoothed).norm(dim=-1) * MM_PER_WORLD_UNIT
+            if step == 1:
+                self.texel_errors_smoothed[n][later.frame_id] = (
+                    earlier.frame_id, torch.where(pair.triangulated, smoothed_error, math.nan).half())
         return {'previous_frame': earlier.frame_id, 'n_texels_triangulated': int(pair.triangulated.sum()),
                 'areas': {area.name: area_scores(area.texels.cpu(), pair, per_texel, weighted='error_mm')
                           for area in self.areas}}
 
-    def texel_error(self, earlier: str, later: str):
+    def texel_error(self, earlier: str, later: str, smoothing: int = None):
         """(L,) float32: each texel's 3D error in mm on the pair of consecutive frames (earlier, later frame ID), nan
-        where it wasn't triangulated; None unless that pair was scored at frame step 1. The 3D view of the same run
-        (Sliding3D's raft_error_3d) reads it to compare like with like."""
-        previous, error = self.texel_errors.get(later, (None, None))
+        where it wasn't triangulated; None unless that pair was scored at frame step 1. With smoothing n, the error
+        against the exact motion smoothed over n x n UV neighbourhoods (None unless n is in motion_smoothing). The
+        3D view of the same run (Sliding3D's raft_error_3d) reads it to compare like with like."""
+        errors = self.texel_errors if smoothing is None else self.texel_errors_smoothed.get(smoothing, {})
+        previous, error = errors.get(later, (None, None))
         return error.float() if previous == earlier else None
 
     def _summary(self, per_pair):
-        return {area.name: summarize_area({f: p['areas'][area.name] for f, p in per_pair.items()}, self.PAIR_MEDIANS,
+        return {area.name: summarize_area({f: p['areas'][area.name] for f, p in per_pair.items()}, self.pair_medians,
                                           by='error_mm')
                 for area in self.areas}
 

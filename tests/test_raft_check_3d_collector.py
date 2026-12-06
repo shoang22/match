@@ -169,3 +169,40 @@ def test_the_per_texel_error_of_consecutive_frames_is_nan_where_fewer_than_3_cam
     assert check.texel_error(FRAMES[2], FRAMES[3]) is None  # not scored
     skin = check.finish()['raft_check_3d']['steps']['1']['per_pair'][FRAMES[2]]['areas']['skin']
     assert skin['n_texels'] == int(rig_areas(capture)[0].texels[10:].sum())
+
+
+# --- Against MATCH's motion smoothed over each texel's UV neighbourhood ------------------------------------------------
+
+def checker_motion(n, amplitude_mm):
+    """(n * n, 3) x motion of +amplitude and -amplitude alternating between neighbours of an n x n UV grid."""
+    rows, cols = torch.meshgrid(torch.arange(n), torch.arange(n), indexing='ij')
+    motion = torch.zeros(n * n, 3)
+    motion[:, 0] = amplitude_mm * ((rows + cols) % 2 * 2 - 1).flatten()
+    return motion
+
+
+def test_against_the_smoothed_exact_motion_jitter_between_neighbouring_texels_is_not_rafts_error(capture):
+    # MATCH's texels jitter +-0.5 mm between UV neighbours and otherwise stand still; the rendered video stands still
+    # to RAFT. Against the exact motion all of the jitter is "RAFT's error"; against the smoothed motion little is.
+    from match.sequence_eval.frame_pairs import uv_smoothed
+    from tests.test_scene_flow_triangulation import N
+    uv_mask = torch.ones(20, 20, dtype=torch.bool)
+    jitter = checker_motion(20, 0.5)
+    assert N == 400
+
+    check = collect_on_rig(capture, jitter, n_frames=2, frame_steps=(1,), motion_smoothing=(3,), uv_mask=uv_mask)
+    section = check.finish()['raft_check_3d']
+
+    areas = rig_areas(capture)
+    smoothed = uv_smoothed(jitter.double(), uv_mask, 3, groups=[a.texels for a in areas])
+    skin = areas[0].texels
+    pair = section['steps']['1']['per_pair'][FRAMES[1]]['areas']['skin']
+    assert pair['error_mm'] == pytest.approx(0.5, abs=1e-3)
+    assert pair['error_mm_smoothed_3'] == pytest.approx(smoothed[skin].norm(dim=1).quantile(0.5).item(), abs=1e-3)
+    assert pair['removed_motion_mm_3'] == pytest.approx(
+        (jitter.double() - smoothed)[skin].norm(dim=1).quantile(0.5).item(), abs=1e-3)
+    assert section['steps']['1']['summary']['skin']['error_mm_smoothed_3'] == pytest.approx(
+        pair['error_mm_smoothed_3'], abs=1e-6)
+    texel = check.texel_error(FRAMES[0], FRAMES[1], smoothing=3)
+    assert texel == pytest.approx(smoothed.norm(dim=1).float(), abs=1e-3)
+    assert check.texel_error(FRAMES[0], FRAMES[1], smoothing=5) is None  # not scored

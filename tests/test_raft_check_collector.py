@@ -370,3 +370,59 @@ def test_the_rendered_answer_key_is_each_texels_motion_in_each_frames_head_crop(
     assert pair['n_pixels'] == surfel_plane.H * surfel_plane.W
     assert math.isclose(pair['median_px'], 1.0, abs_tol=1e-3)
     assert math.isclose(pair['median_mm'], 1000.0 / fx_px, rel_tol=1e-3)  # 1 px at 1 m depth
+
+
+# --- Against MATCH's motion smoothed over each texel's UV neighbourhood ------------------------------------------------
+# RAFT's flow is smooth, so motion that alternates between neighbouring texels (MATCH's texel-level jitter) counts as
+# RAFT's error. With motion_smoothing, the check also scores RAFT against the answer key of the motion averaged over
+# each texel's n x n UV neighbourhood (frame_pairs.with_smoothed_motion), on the gate's pixels.
+
+UV_MASK_12 = torch.ones(3, 4, dtype=torch.bool)  # the 12 texels on a 3 x 4 UV grid
+PX_PER_M = 1000.0
+
+
+def texel_columns():
+    """(W,) the texel drawing each column: 12 blocks of 4 columns."""
+    return torch.arange(W) // 4
+
+
+def motion_key(earlier, later, regions):
+    """The answer key of the texels' x motion: each pixel moves PX_PER_M px per metre its texel moves."""
+    motion_x = (later.gaussians['xyz'] - earlier.gaussians['xyz'])[0, 0, 0, :, 0]
+    if int(earlier.frame_id) > int(later.frame_id):
+        motion_x = -(earlier.gaussians['xyz'] - later.gaussians['xyz'])[0, 0, 0, :, 0]
+    flow = torch.zeros(len(CAMERAS), 2, H, W)
+    flow[:, 0] = PX_PER_M * motion_x[texel_columns()][None, None, :]
+    return answer_key(flow=flow)
+
+
+def test_rafts_error_against_the_smoothed_motion_leaves_out_jitter_between_neighbouring_texels():
+    from match.sequence_eval.frame_pairs import uv_smoothed
+    rows, cols = torch.meshgrid(torch.arange(3), torch.arange(4), indexing='ij')
+    checker = ((rows + cols) % 2 * 2 - 1).flatten().float()
+    motion = torch.zeros(12, 3)
+    # 3 px of motion, give or take 0.3 px from one texel to the next (under the exact-key mask's 1 px/px jumps)
+    motion[:, 0] = 0.003 + 0.0003 * checker
+    xyz = [torch.zeros(12, 3), motion]
+    frames = contexts(FRAMES[:2])
+    for i, ctx in enumerate(frames):
+        ctx.gaussians['xyz'] = xyz[i].T[None, None, :, :, None]
+    raft = torch.zeros(len(CAMERAS), 2, H, W)
+    raft[:, 0] = 3.0  # RAFT sees the smooth part only
+
+    collector = RaftAccuracyCheck(AREAS, answer_key=motion_key, flow_estimator=lambda a, b: raft, frame_steps=(1,),
+                                  motion_smoothing=(3,), uv_mask=UV_MASK_12)
+    for ctx in frames:
+        collector.add_frame(ctx)
+    check = collector.finish()['raft_check']
+
+    raw = scores(check, FRAMES[1], mask='exact_key')
+    assert raw['median_px'] == pytest.approx(0.3, abs=1e-4)
+    smoothed_x = PX_PER_M * uv_smoothed(motion.double(), UV_MASK_12, 3, groups=[a.texels for a in AREAS])[:, 0]
+    expected = (smoothed_x[texel_columns()] - 3.0).abs().float().quantile(0.5).item()
+    smoothed = check['steps']['1']['per_pair'][FRAMES[1]]['smoothed']['3']['skin']
+    assert smoothed['median_px'] == pytest.approx(expected, abs=1e-4)
+    assert smoothed['median_px'] < 0.15
+    assert smoothed['median_mm'] == pytest.approx(expected * 1000.0 / 72, abs=1e-3)
+    assert check['steps']['1']['smoothed_summary']['3']['skin']['median_px'] == pytest.approx(expected, abs=1e-4)
+    assert check['gate']['smoothed']['3'] == pytest.approx(expected * 1000.0 / 72, abs=1e-3)

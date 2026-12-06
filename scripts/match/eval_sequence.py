@@ -126,7 +126,8 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
                             areas: list[seq_metrics.TexelRegion] = None, raft_check: bool = False,
                             capture_fps: int = 90, sliding: bool = False, sliding_3d: bool = False,
                             out_dir=None, clear_hotspot: bool = None, hotspot_judgement: str = None,
-                            raft_check_3d: bool = False) -> list[seq_metrics.MetricCollector]:
+                            raft_check_3d: bool = False, motion_smoothing: tuple = (),
+                            raft_check_frame_steps: tuple = (1, 2, 3)) -> list[seq_metrics.MetricCollector]:
     """Image quality is scored only at held-out cameras: at an input camera it would be no novel-view result, so a
     flicker-only run writes a note that it was not computed instead. jitter_region: the texels the geometric
     jitter averages over (all masked texels if None). correspondence: the correspondence-error collector
@@ -154,6 +155,10 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
       reports its difference next to this error per area, on the texels triangulated in both. Off by default: per
       frame it adds a render, and per frame step RAFT-large on the CPU both ways per input camera and the
       triangulation.
+    motion_smoothing: UV neighbourhood sizes n; the RAFT accuracy checks, the sliding diagnostic and its 3D view also
+      score against MATCH's motion averaged over each texel's n x n UV neighbourhood (frame_pairs.uv_smoothed), so
+      that texel-to-texel jitter, which RAFT's smooth flow can't follow, drops out of RAFT's measured error.
+    raft_check_frame_steps: the frame steps the RAFT accuracy checks (2D and 3D) score; the gate is step 1.
     """
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
@@ -166,7 +171,8 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
         if not plan.heldout_camera_ids:
             raise ValueError('The RAFT accuracy check scores the rendered video of the held-out cameras; this run has '
                              'no held-out cameras')
-        check = flow_check.RaftAccuracyCheck(areas or [], gate_area='skin', capture_fps=capture_fps)
+        check = flow_check.RaftAccuracyCheck(areas or [], gate_area='skin', capture_fps=capture_fps,
+                                             frame_steps=raft_check_frame_steps, motion_smoothing=motion_smoothing)
         collectors.append(check)
     if sliding:
         if not plan.heldout_camera_ids:
@@ -175,15 +181,19 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
         collectors.append(seq_sliding.SlidingDiagnostic(areas or [], out_dir=out_dir,
                                                         raft_error=check.gate if check else None,
                                                         clear_hotspot=clear_hotspot,
-                                                        hotspot_judgement=hotspot_judgement))
+                                                        hotspot_judgement=hotspot_judgement,
+                                                        motion_smoothing=motion_smoothing))
     check_3d = None
     if raft_check_3d:
         # Before the 3D view: it reads the check's error on each pair as soon as it scores the pair itself.
-        check_3d = flow_check_3d.RaftAccuracyCheck3D(areas or [], capture_fps=capture_fps)
+        check_3d = flow_check_3d.RaftAccuracyCheck3D(areas or [], capture_fps=capture_fps,
+                                                     frame_steps=raft_check_frame_steps,
+                                                     motion_smoothing=motion_smoothing)
         collectors.append(check_3d)
     if sliding_3d:
         collectors.append(seq_sliding_3d.Sliding3D(areas or [], out_dir=out_dir,
-                                                   raft_error_3d=check_3d.texel_error if check_3d else None))
+                                                   raft_error_3d=check_3d.texel_error if check_3d else None,
+                                                   motion_smoothing=motion_smoothing))
     return collectors
 
 

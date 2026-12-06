@@ -17,7 +17,7 @@ import torch
 
 from match.sequence_eval.frame_pairs import (LIPS, REGION_WEIGHT_MIN, MotionFrame, by_motion_size, median,
                                              model_renderer, model_uv_mask, motion_bin, n_texels, render_answer_key,
-                                             summarize_pairs, write_texel_arrays)
+                                             summarize_pairs, with_smoothed_motion, write_texel_arrays)
 from match.sequence_eval.metrics import TexelRegion
 from match.sequence_eval.uv_maps import write_uv_heatmaps
 from match.utils import metric_util
@@ -175,8 +175,11 @@ class SlidingDiagnostic:
                  motion: Callable = None, credit: Callable = None, flow_estimator: Callable = None,
                  out_dir=None, uv_mask: torch.Tensor = None, heatmap_neighbourhood: int = 9,
                  heatmap_min_weight: float = 1.0, raft_error: Callable = None, clear_hotspot: bool = None,
-                 hotspot_judgement: str = None):
+                 hotspot_judgement: str = None, motion_smoothing=()):
         self.areas = areas
+        self.motion_smoothing = tuple(motion_smoothing)
+        self.pixel_scores = self.PIXEL_SCORES + tuple(f'epe_{unit}_smoothed_{n}' for n in self.motion_smoothing
+                                                      for unit in ('px', 'mm'))
         self.raft_error = raft_error
         self.clear_hotspot = clear_hotspot
         self.hotspot_judgement = hotspot_judgement
@@ -205,7 +208,7 @@ class SlidingDiagnostic:
             self.motion = self.motion or (lambda earlier, later, regions: render_answer_key(renderer, earlier, later,
                                                                                             regions))
             self.credit = self.credit or (lambda frame, values: credit_to_texels(renderer, frame, values))
-        if self.out_dir is not None and self.uv_mask is None:
+        if (self.out_dir is not None or self.motion_smoothing) and self.uv_mask is None:
             self.uv_mask = model_uv_mask(ctx)
         current = MotionFrame.from_context(ctx)
         if current.real is None or current.masks is None:
@@ -226,6 +229,11 @@ class SlidingDiagnostic:
         round_trip_px = metric_util.round_trip_error(forward, backward)
         pixel_scores = {'epe_px': epe_px, 'epe_mm': epe_px * mm_per_px,
                         'round_trip_floor_px': round_trip_px, 'round_trip_floor_mm': round_trip_px * mm_per_px}
+        for n in self.motion_smoothing:
+            smoothed_later = with_smoothed_motion(earlier, later, self.uv_mask, n, [a.texels for a in self.areas])
+            smoothed_px = (self.motion(earlier, smoothed_later, regions).flow - forward).norm(dim=1, keepdim=True)
+            pixel_scores[f'epe_px_smoothed_{n}'] = smoothed_px
+            pixel_scores[f'epe_mm_smoothed_{n}'] = smoothed_px * mm_per_px
 
         reliability = (forward, backward, earlier.masks, later.masks, motion.alpha, self.opacity_min)
         scored = metric_util.flow_reliability_mask(*reliability)
@@ -347,7 +355,7 @@ class SlidingDiagnostic:
     def _summary(self):
         summary = {}
         for area in self.areas:
-            entry = summarize_pairs({f: p['areas'][area.name] for f, p in self.per_pair.items()}, self.PIXEL_SCORES,
+            entry = summarize_pairs({f: p['areas'][area.name] for f, p in self.per_pair.items()}, self.pixel_scores,
                                     by='epe_mm')
             entry['epe_over_round_trip_floor'] = (entry['epe_mm'] / entry['round_trip_floor_mm']
                                                   if entry['round_trip_floor_mm'] > 0 else math.nan)

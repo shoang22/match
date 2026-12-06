@@ -486,3 +486,47 @@ def test_without_the_raft_accuracy_check_the_go_condition_falls_back_on_the_roun
     assert go['noise_floors']['raft_accuracy_check'] is None
     assert go['verdict_uses'] == 'round_trip'
     assert go['error_condition_met'] and go['go'] is True
+
+
+# --- Against MATCH's motion smoothed over each texel's UV neighbourhood ------------------------------------------------
+# With motion_smoothing, the end-point error is also scored with MATCH's motion averaged over each texel's n x n UV
+# neighbourhood (frame_pairs.with_smoothed_motion), on the same pixels: texel-to-texel jitter that RAFT's smooth
+# flow can't follow drops out.
+
+def test_the_end_point_error_against_the_smoothed_motion_leaves_out_jitter_between_neighbouring_texels():
+    from match.sequence_eval.frame_pairs import uv_smoothed
+    uv_mask = torch.ones(2, 4, dtype=torch.bool)  # the 8 texels on a 2 x 4 UV grid
+    rows, cols = torch.meshgrid(torch.arange(2), torch.arange(4), indexing='ij')
+    checker = ((rows + cols) % 2 * 2 - 1).flatten().float()
+    motion = torch.zeros(N_TEXELS, 3)
+    motion[:, 0] = 0.001 + 0.0005 * checker  # 1 px of motion, give or take 0.5 px from one texel to the next
+    weights = block_weights()
+
+    def texel_motion(earlier, later, regions):
+        motion_x = 1000.0 * (later.gaussians['xyz'] - earlier.gaussians['xyz'])[0, 0, 0, :, 0]
+        flow = torch.zeros(len(CAMERAS), 2, H, W)
+        flow[:, 0] = torch.einsum('vhwl,l->vhw', weights, motion_x)
+        return AnswerKey(flow=flow, alpha=torch.ones(len(CAMERAS), 1, H, W),
+                         depth_mm=torch.full((len(CAMERAS), 1, H, W), 720.0),
+                         regions=torch.einsum('vhwl,rl->vrhw', weights, regions.float()))
+
+    frames = contexts(FRAMES[:2])
+    for i, ctx in enumerate(frames):
+        ctx.gaussians['xyz'] = (motion * i).T[None, None, :, :, None]
+    forward = constant_flow(*RAFT_FLOW)  # RAFT sees the smooth part only
+    collector = SlidingDiagnostic(AREAS, motion=texel_motion,
+                                  credit=lambda frame, values: torch.einsum('vkhw,vhwl->lk', values, weights),
+                                  flow_estimator=lambda a, b: forward if a[0, 0, 0, 0] < b[0, 0, 0, 0] else -forward,
+                                  uv_mask=uv_mask, motion_smoothing=(3,))
+    for ctx in frames:
+        collector.add_frame(ctx)
+    sliding = collector.finish()['sliding']
+
+    skin = area_scores(sliding, FRAMES[1])
+    assert skin['epe_px'] == pytest.approx(0.5, abs=1e-4)
+    smoothed_x = 1000.0 * uv_smoothed(motion.double(), uv_mask, 3, groups=[a.texels for a in AREAS])[:, 0]
+    skin_texels = AREA_TEXELS['skin']
+    expected_px = (smoothed_x[skin_texels] - 1.0).abs().float().quantile(0.5).item()  # equal pixel counts per texel
+    assert skin['epe_px_smoothed_3'] == pytest.approx(expected_px, abs=1e-4)
+    assert skin['epe_mm_smoothed_3'] == pytest.approx(expected_px * 20.0, abs=1e-3)
+    assert sliding['summary']['skin']['epe_mm_smoothed_3'] == pytest.approx(expected_px * 20.0, abs=1e-3)
