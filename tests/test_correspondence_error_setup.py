@@ -111,3 +111,23 @@ def test_the_run_scores_correspondence_error_with_the_collector_it_is_given():
 
     assert collectors[-1] is note
 
+
+
+def test_each_texel_takes_its_registered_triangle_frame_which_turns_with_the_mesh():
+    model = tiny_match.build()
+    n_verts = model.template_vertex_group_weights.shape[1]
+    frames = eval_sequence.registered_texel_frames(model)
+    verts = 0.1 * torch.randn(n_verts, 3, generator=torch.Generator().manual_seed(0))
+    a = torch.tensor(0.3)
+    turn = torch.tensor([[torch.cos(a), -torch.sin(a), 0.0], [torch.sin(a), torch.cos(a), 0.0], [0.0, 0.0, 1.0]])
+
+    f = frames(frame_with_registered_mesh(model, verts))
+    turned = frames(frame_with_registered_mesh(model, verts @ turn.T + torch.tensor([0.01, 0.0, 0.0])))
+
+    n_texels = int(model.uv_grid_mask[..., 0].sum())
+    assert f.shape == (n_texels, 3, 3)
+    assert torch.allclose(f @ f.transpose(1, 2), torch.eye(3).expand(n_texels, 3, 3), atol=1e-4)
+    assert torch.allclose(turned, f @ turn.T, atol=1e-4)  # each row (a direction) turns with the mesh
+    tri = verts[model.uv_grid_vert_ids_filtered]  # the normal is across the texel's own triangle
+    assert torch.allclose((f[:, 2] * (tri[:, 1] - tri[:, 0])).sum(1), torch.zeros(n_texels), atol=1e-5)
+    assert torch.allclose((f[:, 2] * (tri[:, 2] - tri[:, 0])).sum(1), torch.zeros(n_texels), atol=1e-5)

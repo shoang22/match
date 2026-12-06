@@ -87,6 +87,19 @@ def registered_texel_positions(model):
     return positions
 
 
+def registered_texel_frames(model):
+    """(ctx) -> (L, 3, 3) frame of every masked texel's triangle on the frame's registered mesh, rows (tangent along
+    the triangle's first edge, second tangent, normal): turns with the mesh, so an offset held in it turns too."""
+    def frames(ctx):
+        verts = ctx.batch['verts'][0].float()
+        tri = verts[model.uv_grid_vert_ids_filtered.to(verts.device)]  # (L, 3 corners, 3)
+        edge = tri[:, 1] - tri[:, 0]
+        normal = torch.nn.functional.normalize(torch.linalg.cross(edge, tri[:, 2] - tri[:, 0]), dim=1, eps=1e-12)
+        tangent = torch.nn.functional.normalize(edge, dim=1, eps=1e-12)
+        return torch.stack([tangent, torch.linalg.cross(normal, tangent), normal], dim=1)
+    return frames
+
+
 def registered_meshes_missing(capture):
     """Why the capture has no registered meshes to score correspondence error against, or None if it has them."""
     archive = getattr(capture, 'registered_mesh_archive', None)
@@ -103,7 +116,8 @@ def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
     missing = registered_meshes_missing(capture)
     if missing:
         return seq_metrics.CorrespondenceErrorNotComputed(missing)
-    return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model))
+    return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model),
+                                           registered_frames=registered_texel_frames(model))
 
 
 @gin.configurable(denylist=['plan', 'jitter_region', 'correspondence', 'areas', 'capture_fps', 'out_dir'])

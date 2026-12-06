@@ -7,6 +7,8 @@ masked texel from a callable (in the run: the frame's registered mesh interpolat
 scripts/match/eval_sequence.py), and returns the 'correspondence_error' section of metrics.json, in mm, per face area.
 Run: CUDA_VISIBLE_DEVICES= conda run -n match python -m pytest -q tests/test_correspondence_error_collector.py
 """
+import math
+
 import pytest
 import torch
 
@@ -103,3 +105,160 @@ def test_without_registered_meshes_the_section_is_a_note_saying_why():
 
     assert collector.finish() == {'correspondence_error': 'not computed: no registered meshes on disk: '
                                                           'x/registration_vertices.zip is missing'}
+
+
+# --- Frame-to-frame: does the error stay put, jitter, or creep? ------------------------------------------------------
+# Each texel's error vector e_t = predicted - registered (mm). A fixed e is a bias the texel carries along: its motion
+# matches the registered mesh's. A changing e is motion error: |e_t - e_{t-1}| per pair, summed signed over the clip as
+# drift, and split per texel into the bias (|mean e|) and the jitter about it (RMS of e - mean e).
+
+
+def offset_frames(offset_mm_per_frame):
+    """Predicted positions: the registered mesh plus, at frame i, offset_mm_per_frame[i] (L, 3) in mm."""
+    return [registered_mesh(i) + 0.001 * offset_mm_per_frame[i] for i in range(len(FRAMES))]
+
+
+def test_a_fixed_offset_is_all_bias_with_no_motion_error_jitter_or_drift():
+    offset = 3.0 * unit_directions()
+    section = collect(offset_frames([offset] * len(FRAMES)))['correspondence_error']
+
+    motion = section['motion']
+    assert list(motion['per_pair']) == FRAMES[1:]
+    assert motion['per_pair']['32897']['previous_frame'] == '32885'
+    assert motion['per_pair']['32897']['areas']['skin']['median_mm'] == pytest.approx(0.0, abs=1e-3)
+    assert motion['summary']['skin']['median_mm'] == pytest.approx(0.0, abs=1e-3)
+    assert section['bias_and_jitter']['skin'] == {'bias_mm': pytest.approx(3.0, rel=1e-3),
+                                                  'jitter_mm': pytest.approx(0.0, abs=1e-2)}
+    assert section['drift']['summary']['skin']['drift_mm'] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_an_offset_that_flips_each_frame_is_jitter_whose_drift_cancels():
+    # +2, -2, +2 mm along one direction: each pair moves 4 mm wrong, the mean offset is 2/3 mm.
+    d = unit_directions()
+    section = collect(offset_frames([2.0 * d, -2.0 * d, 2.0 * d]))['correspondence_error']
+
+    assert section['motion']['summary']['skin']['median_mm'] == pytest.approx(4.0, rel=1e-3)
+    assert section['motion']['summary']['skin']['mean_mm'] == pytest.approx(4.0, rel=1e-3)
+    assert section['bias_and_jitter']['skin']['bias_mm'] == pytest.approx(2.0 / 3.0, rel=1e-3)
+    # RMS about the mean: sqrt(mean(|e|^2) - |mean e|^2) = sqrt(4 - 4/9)
+    assert section['bias_and_jitter']['skin']['jitter_mm'] == pytest.approx((4.0 - 4.0 / 9.0) ** 0.5, rel=1e-3)
+    drift = section['drift']['summary']['skin']
+    assert drift['drift_mm'] == pytest.approx(0.0, abs=1e-3)  # e_last - e_first
+    assert drift['random_walk_mm'] == pytest.approx((2 * 4.0 ** 2) ** 0.5, rel=1e-3)
+    assert drift['drift_over_random_walk'] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_steady_creep_drifts_sqrt_n_pairs_times_a_random_walk():
+    d = unit_directions()
+    section = collect(offset_frames([0.0 * d, 1.0 * d, 2.0 * d]))['correspondence_error']
+
+    assert section['motion']['summary']['skin']['median_mm'] == pytest.approx(1.0, rel=1e-3)
+    drift = section['drift']['summary']['skin']
+    assert drift['drift_mm'] == pytest.approx(2.0, rel=1e-3)
+    assert drift['random_walk_mm'] == pytest.approx(2.0 ** 0.5, rel=1e-3)
+    assert drift['drift_over_random_walk'] == pytest.approx(2.0 ** 0.5, rel=1e-3)
+    assert section['drift']['n_pairs'] == 2
+    assert 'our own' in section['drift']['metric']
+
+
+def test_motion_error_is_per_area_and_texels_outside_the_areas_dont_count():
+    # Skin texels move 1 mm wrong between frames 0 and 1, eye texels 5 mm, texels in no area 100 mm.
+    step = torch.full((L,), 100.0)
+    step[SKIN], step[EYES] = 1.0, 5.0
+    d = unit_directions()
+    zero = 0.0 * d
+    section = collect(offset_frames([zero, step[:, None] * d, step[:, None] * d]))['correspondence_error']
+
+    pair = section['motion']['per_pair']['32897']['areas']
+    assert pair['skin']['median_mm'] == pytest.approx(1.0, rel=1e-3)
+    assert pair['eyes']['median_mm'] == pytest.approx(5.0, rel=1e-3)
+    assert section['motion']['per_pair']['32909']['areas']['skin']['median_mm'] == pytest.approx(0.0, abs=1e-3)
+
+
+# --- In each texel's local frame: rotation-free, split along the surface and along its normal ------------------------
+# With registered_frames, each texel's error is expressed in its registered-mesh triangle's frame (rows: two tangents,
+# then the normal), so a fixed offset that turns with the head is not motion error, and motion error splits into
+# sliding along the surface (tangential) and moving off it (normal).
+
+
+def rotation_z(degrees):
+    a = torch.tensor(degrees * math.pi / 180.0)
+    return torch.tensor([[torch.cos(a), -torch.sin(a), 0.0], [torch.sin(a), torch.cos(a), 0.0], [0.0, 0.0, 1.0]])
+
+
+def local_frames():
+    """(L, 3, 3) orthonormal frame per texel, rows (tangent 1, tangent 2, normal)."""
+    q, _ = torch.linalg.qr(torch.randn(L, 3, 3, generator=torch.Generator().manual_seed(2)))
+    return q.transpose(1, 2)
+
+
+def collect_local(offset_local_mm, rotations):
+    """The head turns by rotations[i] at frame i; each texel's offset is offset_local_mm[i] (L, 3) in its frame."""
+    frames = [local_frames() @ r.T for r in rotations]  # each row (a direction) turned with the head
+    predicted = [registered_mesh(i) + 0.001 * torch.einsum('lij,li->lj', frames[i], offset_local_mm[i])
+                 for i in range(len(FRAMES))]
+    collector = CorrespondenceError(registered_positions=lambda ctx: registered_mesh(ctx.frame_index), areas=AREAS,
+                                    registered_frames=lambda ctx: frames[ctx.frame_index])
+    for ctx in contexts(predicted):
+        collector.add_frame(ctx)
+    return collector.finish()['correspondence_error']
+
+
+def test_a_fixed_local_offset_carried_through_a_head_turn_is_not_motion_error():
+    offset = 3.0 * unit_directions()
+    section = collect_local([offset] * 3, [rotation_z(0), rotation_z(10), rotation_z(25)])
+
+    assert section['frame'] == 'local'
+    assert section['motion']['summary']['skin']['median_mm'] == pytest.approx(0.0, abs=1e-3)
+    assert section['bias_and_jitter']['skin']['bias_mm'] == pytest.approx(3.0, rel=1e-3)
+    assert section['bias_and_jitter']['skin']['jitter_mm'] == pytest.approx(0.0, abs=2e-2)
+    assert section['drift']['summary']['skin']['drift_mm'] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_a_flip_along_the_normal_is_normal_motion_error_and_a_flip_along_a_tangent_is_tangential():
+    turns = [rotation_z(0), rotation_z(5), rotation_z(10)]
+    normal = torch.zeros(L, 3)
+    normal[:, 2] = 2.0
+    tangent = torch.zeros(L, 3)
+    tangent[:, 0] = 2.0
+
+    off_surface = collect_local([normal, -normal, normal], turns)['motion']['summary']['skin']
+    sliding = collect_local([tangent, -tangent, tangent], turns)['motion']['summary']['skin']
+
+    assert off_surface['normal_median_mm'] == pytest.approx(4.0, rel=1e-3)
+    assert off_surface['tangential_median_mm'] == pytest.approx(0.0, abs=1e-3)
+    assert sliding['tangential_median_mm'] == pytest.approx(4.0, rel=1e-3)
+    assert sliding['normal_median_mm'] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_without_frames_the_error_is_in_world_coordinates():
+    section = collect(offset_frames([3.0 * unit_directions()] * len(FRAMES)))['correspondence_error']
+    assert section['frame'] == 'world'
+
+
+# --- Frame steps: the same motion error between a frame and the one 2 or 3 frames back (3.75 and 2.5 fps) -----------
+# Noise drawn afresh each frame is the same size at any step; error that follows the face grows with the step.
+
+
+def test_an_offset_that_flips_each_frame_is_as_wrong_one_step_apart_and_right_two_steps_apart():
+    d = unit_directions()
+    by_step = collect(offset_frames([2.0 * d, -2.0 * d, 2.0 * d]))['correspondence_error']['motion_by_step']
+
+    assert by_step['1']['summary']['skin']['median_mm'] == pytest.approx(4.0, rel=1e-3)
+    assert list(by_step['2']['per_pair']) == ['32909']
+    assert by_step['2']['per_pair']['32909']['previous_frame'] == '32885'
+    assert by_step['2']['summary']['skin']['median_mm'] == pytest.approx(0.0, abs=1e-3)
+    assert by_step['3']['per_pair'] == {}
+    assert math.isnan(by_step['3']['summary']['skin']['median_mm'])
+
+
+def test_steady_creep_grows_with_the_step_and_each_pair_records_the_registered_mesh_motion():
+    d = unit_directions()
+    by_step = collect(offset_frames([0.0 * d, 1.0 * d, 2.0 * d]))['correspondence_error']['motion_by_step']
+
+    assert by_step['1']['summary']['skin']['median_mm'] == pytest.approx(1.0, rel=1e-3)
+    assert by_step['2']['summary']['skin']['median_mm'] == pytest.approx(2.0, rel=1e-3)
+    # registered_mesh moves every texel by 2 mm along (1, 1, 1) per frame
+    step_mm = 2.0 * 3 ** 0.5
+    assert by_step['1']['summary']['skin']['registered_motion_median_mm'] == pytest.approx(step_mm, rel=1e-3)
+    assert by_step['2']['summary']['skin']['registered_motion_median_mm'] == pytest.approx(2 * step_mm, rel=1e-3)
