@@ -1,0 +1,22 @@
+# condor/run.py configs/data/download_multiface_topology_check.gin
+# Fetches what tests/test_multiface_topology.py needs (#67): one subject's metadata and the tracked meshes of one
+# sequence, about 40 MB. Add ' --dry-run' to the command to list archives and sizes without downloading.
+
+NAME = "download_multiface_topology_check"
+OUT_DIR = 'data/multiface'
+
+cmd/join_strings.strings = [
+  'python scripts/data/download_multiface.py',
+  ' --dest "', %OUT_DIR, '"',
+  ' --subjects 6795937',
+  ' --sequences E001_Neutral_Eyes_Open',
+  ' --assets metadata mesh',
+]
+
+CondorParameters:
+  name = %NAME
+  batch_name = %NAME
+  base_dir = %OUT_DIR
+  cmd = @cmd/join_strings()
+  backup_root = None
+  backup_excludepatterns = ['third_party']
