@@ -306,6 +306,15 @@ We require sapiens segmentation masks for training.
 - edit `configs/sapiens/segment_ava256.gin` according to your needs
 - run `condor/run.py configs/sapiens/segment_ava256.gin` which will start the semantic segmentation.  -->
 
+## Multiface
+`scripts/data/download_multiface.py` fetches part of the [Multiface](https://github.com/facebookresearch/multiface) release into `data/multiface`. It selects by subject (`--subjects`), whole sequence name (`--sequences`), asset (`--assets metadata audio image mesh texture`) and camera (`--cameras`, which narrows only the sequences whose images and textures the release splits per camera). `--dry-run` lists the selected archives and their sizes. Archives are checked against the release's md5 checksums, and a rerun skips archives it already extracted.
+
+The topology check (`tests/test_multiface_topology.py`) needs one subject's metadata and the tracked meshes of one sequence, about 40 MB:
+```bash
+condor/run.py configs/data/download_multiface_topology_check.gin
+python -m pytest -q tests/test_multiface_topology.py
+```
+
 ## License
 MATCH is distributed under the MIT license. However, it builds on the third party software [GEM](https://github.com/Zielon/GEM/blob/main/LICENSE), [pyrender](https://github.com/mmatl/pyrender/blob/master/LICENSE), [sapiens](https://github.com/facebookresearch/sapiens/blob/main/LICENSE), and [TEMPEH](https://github.com/TimoBolkart/TEMPEH/blob/main/LICENSE) for which different licenses may apply. If you use their code, please make sure to obey the respective licenses. 
 
