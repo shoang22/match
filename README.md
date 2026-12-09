@@ -307,7 +307,22 @@ We require sapiens segmentation masks for training.
 - run `condor/run.py configs/sapiens/segment_ava256.gin` which will start the semantic segmentation.  -->
 
 ## Multiface
-`scripts/data/download_multiface.py` fetches part of the [Multiface](https://github.com/facebookresearch/multiface) release into `data/multiface`. It selects by subject (`--subjects`), whole sequence name (`--sequences`), asset (`--assets metadata audio image mesh texture`) and camera (`--cameras`, which narrows only the sequences whose images and textures the release splits per camera). `--dry-run` lists the selected archives and their sizes. Archives are checked against the release's md5 checksums, and a rerun skips archives it already extracted.
+`scripts/data/download_multiface.py` fetches part of the [Multiface](https://github.com/facebookresearch/multiface) release into `data/multiface`. It selects by subject (`--subjects`), whole sequence name (`--sequences`), asset (`--assets metadata audio image mesh texture`) and camera (`--cameras`, which narrows only the sequences whose images and textures the release splits per camera), or takes all of these from a subset file (`--subset`). `--dry-run` lists the selected archives and their sizes. Archives are checked against the release's md5 checksums, and a rerun skips archives it already extracted. The script fetches nothing if the selection would leave less than `--min-free-gb` (default 100) free. After fetching, it checks that every frame of every selected sequence has its tracked mesh, head pose and an image from each selected camera, and that KRT calibrates every selected camera. It stops with `IncompleteSubset` if anything is missing.
+
+### Fine-tuning subset
+`configs/data/multiface_subset.json` is the subset for the temporal fine-tune and its evaluation (#68). To fetch it:
+```bash
+condor/run.py configs/data/download_multiface_subset.gin   # or: python scripts/data/download_multiface.py --subset configs/data/multiface_subset.json
+```
+The subset is 244 GB: metadata (`KRT` calibration, `frame_list.txt`), tracked meshes with head poses (`tracked_mesh/<sequence>/<frame>.bin` and `<frame>_transform.txt`), and images (`images/<sequence>/<camera>/<frame>.png`). The release served it at about 10 MB/s in 2026-12, about 7 hours, and parallel downloads did not go faster. It holds:
+- **Subjects.** 8 training subjects (`002914589`, `6795937`, `6674443`, `2183941`, `002643814`, `7889059`, `002757580`, `002421669`) and 3 held-out subjects (`8870559`, `5372021`, `002645310`), listed in `heldout_subjects`. `002914589` (2 sentences, 10 GB) is the smallest training subject, for the local smoke run. `5067077` and `002539136` are left out because their world frames are rotated away from the face (`excluded_subjects`).
+- **Sequences.** Speech sentences (`SEN_*`) only, 96-168 frames (3-6 s at 30 fps) each. Training subjects have up to 4 sentences. Each held-out subject has the evaluation sentence `SEN_a_good_morrow_to_you_my_boy` and the validation sentence `SEN_she_always_jokes_about_too_much_garlic_in_his_food`, and no training subject has either script. The evaluation sequence is `8870559` / `SEN_a_good_morrow_to_you_my_boy` (`evaluation`).
+- **Cameras.** 15 per subject: the 12 that MATCH's camera-angle rule picks for `AVA_CAMERA_ANGLES`, in that order, then 3 for `extra_camera_angles` (`[10, 10]`, `[-30, 15]`, `[60, 0]`). The 3 extra cameras are the held-out cameras of the evaluation and spare render targets for training subjects. Camera directions are taken in Multiface's world frame, which is oriented like Ava-256's, from the subject's median head position (`head_center_mm`). `camera_angles` gives each camera's azimuth and elevation.
+- The release has no foreground masks. They come from Sapiens (#70).
+
+Only the subjects, sequences and cameras listed in the subset file are on disk. A dataset should take its cameras and sequences from this file, not from `KRT` or `frame_list.txt`, which list all of them.
+
+The same command works on Hopper. Run it on the login node or in a CPU job, with `--dest` under `$SCRATCH`, since compute nodes may have no internet. Extracted files get the current time as their modification time, so the 90-day scratch purge counts from the download, not from the release's 2019-2021 dates.
 
 The topology check (`tests/test_multiface_topology.py`) needs one subject's metadata and the tracked meshes of one sequence, about 40 MB:
 ```bash
