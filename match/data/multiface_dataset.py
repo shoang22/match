@@ -22,9 +22,17 @@ Framing: most of Multiface's cameras have longer lenses than Ava-256's (f about 
 2.48), so at Ava's image size and head crop the head would be 1.5x larger and cut off. Each camera's images,
 masks and segmentations are therefore zoomed about its principal point to Ava's focal length (in image heights),
 padding with zeros, and its K is scaled to match. The base class's resize and head crop then frame the head as in
-an Ava-256 crop. In `sg_parts` the padding is labelled PADDING_SEGMENTATION_CLASS, a class in the training
+an Ava-256 crop. In `sg_parts` the padding is labelled NOLOSS_SEGMENTATION_CLASS, a class in the training
 configs' `noloss_masks`, so the image losses ignore it (a config whose `noloss_masks` lacks that class would
 supervise the padding as black background).
+
+Studio background inside the masks (#76): Multiface's studio background is near black, and the Sapiens masks take
+some of it in, between hair strands, along the hair outline and beside the neck. MATCH renders no Gaussians there,
+so each such pixel would cost nearly the full error in the image losses and the image metrics (Ava-256's light
+backgrounds make the same pixels cheap). `studio_background` finds them in each view, and the dataset takes them out
+of `mask` and labels them NOLOSS_SEGMENTATION_CLASS in `sg_parts`, as it does the zoom's padding: the image losses
+skip them through `noloss_masks`, and the sequence evaluation's image metrics, which average over `mask`, skip them
+too.
 
 TEMPEH's UV maps (`uv_directory`, #71) are read as they are, not zoomed: TEMPEH renders them with the cameras of
 its own samples from this dataset, which are already zoomed (configs/tempeh/save_predictions_multiface.yml).
@@ -52,10 +60,18 @@ NUM_TRACKED_VERTS = 7306
 CAMERA_FPS = 30
 # Ava-256's cameras: f = 1937 to 1954 px in MATCH's 786-row Ava images
 AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
-# The Sapiens class that labels the zoom's padding in `sg_parts`: one of the classes the training configs list in
-# `noloss_masks` (the pretrained uv_res_1024 config, train_match.gin), so the image losses ignore the padding
+# The Sapiens class that labels the zoom's padding and the studio background inside the masks in `sg_parts`: one of
+# the classes the training configs list in `noloss_masks` (the pretrained uv_res_1024 config, train_match.gin), so
+# the image losses ignore those pixels
 SEGMENTATION_LABELS_PATH = f'{asset_dir}/sapiens/segmentation_labels.json'
-PADDING_SEGMENTATION_CLASS = 'Torso'
+NOLOSS_SEGMENTATION_CLASS = 'Torso'
+# Studio background (see `studio_background`): dark means every channel below this, after the colour correction
+# (sRGB in [0, 1]). The background is at the sensor's black level, 0.06 after the correction.
+STUDIO_BACKGROUND_MAX_BRIGHTNESS = 0.1
+# The radius of the disk that must fit in a dark patch for it to count as background, in image heights: 8 px in the
+# v1 rig's 2048-row images. Dark hair is lit strand by strand, with darker gaps a few pixels wide between strands
+# (checked on the black-haired subjects 002757580, 002645310 and 5372021 in #76).
+STUDIO_BACKGROUND_MIN_RADIUS = 8 / 2048
 
 
 def load_validation_ids(path: str = VALIDATION_IDS_PATH) -> List[str]:
@@ -65,6 +81,29 @@ def load_validation_ids(path: str = VALIDATION_IDS_PATH) -> List[str]:
                                 f'subjects (`heldout_subjects` of configs/data/multiface_subset.json) as a JSON list.')
     with open(path, 'r') as f:
         return [str(s) for s in json.load(f)]
+
+
+def studio_background(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """The pixels of `mask` that show the dark studio background (HxW bool).
+
+    image: HxWx3 uint8, colour-corrected (sRGB). mask: HxW bool, the foreground mask.
+
+    A pixel is studio background when it lies in a dark patch (every channel below STUDIO_BACKGROUND_MAX_BRIGHTNESS)
+    that a disk of STUDIO_BACKGROUND_MIN_RADIUS fits in, and that patch joins the dark background outside the mask.
+    Dark hair has lit strands closer together than the disk; pupils, nostrils and an open mouth are dark but enclosed
+    by the face. Reaching the image border is not enough: black-haired subjects' hair in deep shadow, cut off by the
+    image border, holds such patches (002757580, #76).
+    """
+    brightest = cv2.max(cv2.max(image[..., 0], image[..., 1]), image[..., 2])  # numpy's max over axis -1 is slow
+    dark = (brightest < STUDIO_BACKGROUND_MAX_BRIGHTNESS * 255).astype(np.uint8)
+    radius = max(1, round(STUDIO_BACKGROUND_MIN_RADIUS * image.shape[0]))
+    disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+    patches = cv2.morphologyEx(dark, cv2.MORPH_OPEN, disk).astype(bool)
+    n, labels = cv2.connectedComponents(patches.astype(np.uint8), connectivity=8)
+    joins_background = np.zeros(n, bool)
+    joins_background[np.unique(labels[patches & ~mask])] = True
+    joins_background[0] = False  # the label of the pixels that are no patch
+    return mask & joins_background[labels]
 
 
 class MultifaceCapture(base_dataset.MugsyCapture):
@@ -108,6 +147,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         self.segmentation_dir = (Path(sapiens_segmentation_directory) / capture.folder_name()
                                  if sapiens_segmentation_directory else None)
         self.segment = segment  # set before super().__init__, which calls load_metadata
+        self._last_view = {}
         self.original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
         with open(SEGMENTATION_LABELS_PATH, 'r') as f:
             self.segmentation_labels = json.load(f)
@@ -326,41 +366,79 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         if not self.image_path(frame_id, camera_id).exists():
             raise FileNotFoundError(f'{self.image_path(frame_id, camera_id)} does not exist')
 
-    def load_image(self, frame_id: str, camera_id: str) -> np.ndarray:
-        """HxWx3 uint8, with Ava-256's colour correction (Multiface images are linear, as Ava-256's are) and
-        zoomed to Ava-256's focal length."""
-        with Image.open(self.image_path(frame_id, camera_id)) as img:
-            img = np.asarray(img.convert('RGB')).astype(np.float32) / 255
-        img = ava256_dataset.ava256_linear2srgb(img, dim=-1)
-        img = np.clip(np.round(img * 255), 0, 255).astype(np.uint8)
-        return self._zoomed(img, camera_id, cv2.INTER_LINEAR)
+    def _view(self, frame_id: str, camera_id: str) -> dict:
+        """What load_image, load_sg and load_fg_mask share of one view (the base class calls them one after the
+        other per view), kept for the last view only."""
+        if self._last_view.get('key') != (frame_id, camera_id):
+            self._last_view = {'key': (frame_id, camera_id)}
+        return self._last_view
 
-    def _read_single_channel(self, path: Path, camera_id: str, border_value: int = 0) -> np.ndarray:
+    def _native_image(self, frame_id: str, camera_id: str) -> np.ndarray:
+        """HxWx3 uint8 with Ava-256's colour correction (Multiface images are linear, as Ava-256's are), in the
+        camera's own framing."""
+        view = self._view(frame_id, camera_id)
+        if 'image' not in view:
+            with Image.open(self.image_path(frame_id, camera_id)) as img:
+                img = np.asarray(img.convert('RGB')).astype(np.float32) / 255
+            img = ava256_dataset.ava256_linear2srgb(img, dim=-1)
+            view['image'] = np.clip(np.round(img * 255), 0, 255).astype(np.uint8)
+        return view['image']
+
+    def load_image(self, frame_id: str, camera_id: str) -> np.ndarray:
+        """HxWx3 uint8, colour-corrected and zoomed to Ava-256's focal length."""
+        return self._zoomed(self._native_image(frame_id, camera_id), camera_id, cv2.INTER_LINEAR)
+
+    @staticmethod
+    def _read_single_channel(path: Path) -> np.ndarray:
         with Image.open(path) as img:
             if img.mode == 'P':
                 img = img.convert('L')
             arr = np.asarray(img)
         if arr.ndim == 3:
             arr = arr[..., 0]
+        return np.array(arr)
+
+    def _mask_path(self, frame_id: str, camera_id: str) -> Path:
+        return self.mask_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png'
+
+    def _studio_background(self, frame_id: str, camera_id: str, shape: Tuple[int, int]) -> np.ndarray:
+        """The view's studio background inside the mask (`studio_background`), HxW bool at `shape`."""
+        view = self._view(frame_id, camera_id)
+        if 'studio_background' not in view:
+            image = self._native_image(frame_id, camera_id)
+            mask = self._read_single_channel(self._mask_path(frame_id, camera_id)) > 0
+            if mask.shape != image.shape[:2]:
+                mask = cv2.resize(mask.astype(np.uint8), image.shape[1::-1], interpolation=cv2.INTER_NEAREST) > 0
+            view['studio_background'] = studio_background(image, mask)
+        background = view['studio_background']
+        if background.shape != tuple(shape):
+            background = cv2.resize(background.astype(np.uint8), shape[::-1], interpolation=cv2.INTER_NEAREST) > 0
+        return background
+
+    def _zoomed_single_channel(self, arr: np.ndarray, camera_id: str, border_value: int = 0) -> np.ndarray:
         return self._zoomed(np.ascontiguousarray(arr[..., None]), camera_id, cv2.INTER_NEAREST, border_value)
 
     def load_fg_mask(self, frame_id: str, camera_id: str) -> np.ndarray:
-        return self._read_single_channel(
-            self.mask_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id)
+        """The foreground mask without the studio background it took in, zoomed like the image."""
+        mask = self._read_single_channel(self._mask_path(frame_id, camera_id))
+        mask[self._studio_background(frame_id, camera_id, mask.shape)] = 0
+        return self._zoomed_single_channel(mask, camera_id)
 
     def load_sg(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
-        """Sapiens part labels, zoomed like the image, with the zoom's padding labelled PADDING_SEGMENTATION_CLASS so
-        the image losses ignore it. Without a segmentation directory: Background, with the padding labelled, unless
-        segmentations are required (then None, and the base class raises)."""
-        padding_label = self.segmentation_labels[PADDING_SEGMENTATION_CLASS]
+        """Sapiens part labels, zoomed like the image, with the zoom's padding and the studio background inside the
+        mask labelled NOLOSS_SEGMENTATION_CLASS so the image losses ignore them. Without a segmentation directory:
+        Background, with those pixels labelled, unless segmentations are required (then None, and the base class
+        raises)."""
+        noloss_label = self.segmentation_labels[NOLOSS_SEGMENTATION_CLASS]
         if self.segmentation_dir is None:
             if self.require_segmentation:
                 return None
-            background = np.zeros((self.native_height, self.native_width, 1), dtype=np.uint8)
-            return self._zoomed(background, camera_id, cv2.INTER_NEAREST, border_value=padding_label)
-        return self._read_single_channel(
-            self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id,
-            border_value=padding_label)
+            sg = np.zeros((self.native_height, self.native_width), dtype=np.uint8)
+        else:
+            sg = self._read_single_channel(
+                self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png')
+        sg[self._studio_background(frame_id, camera_id, sg.shape)] = noloss_label
+        return self._zoomed_single_channel(sg, camera_id, border_value=noloss_label)
 
 
 class MultifaceMultiCaptureDataset(base_dataset.BaseMultiCaptureDataset):
