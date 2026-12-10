@@ -75,7 +75,9 @@ class SyntheticMultifaceCapture:
     headposes: dict = field(default_factory=dict)    # frame id -> 4x4 head -> world (mm)
 
 
-def make_rig():
+def make_rig(focal_scale=None):
+    """focal_scale: camera id -> factor on that camera's focal length (a longer lens at the same place)."""
+    focal_scale = focal_scale or {}
     cameras = {}
     for i, (camera_id, (az, el)) in enumerate(CAMERA_ANGLES_DEG.items()):
         az, el = np.deg2rad(az), np.deg2rad(el)
@@ -86,7 +88,7 @@ def make_rig():
         y /= np.linalg.norm(y)
         x = np.cross(y, z)
         R = np.stack([x, y, z])
-        f = 470.0 + 5 * i
+        f = (470.0 + 5 * i) * focal_scale.get(camera_id, 1.0)
         K = np.array([[f, 0, NATIVE_WIDTH / 2 + 2 * (i % 3 - 1)], [0, f, NATIVE_HEIGHT / 2 + 3 * (i % 4 - 1.5)],
                       [0, 0, 1]])
         cameras[camera_id] = SyntheticCamera(K=K, R=R, t=-R @ center)
@@ -139,7 +141,7 @@ def mask_image(camera, pose):
 
 
 def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=None, missing_images=(),
-                  missing_masks=(), sequences_not_downloaded=(), color=IMAGE_COLOR):
+                  missing_masks=(), sequences_not_downloaded=(), color=IMAGE_COLOR, focal_scale=None):
     """Writes one subject's capture.
 
     Args:
@@ -149,12 +151,13 @@ def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=
         sequences_not_downloaded: sequence name -> number of frames, listed in frame_list.txt but without
             images, meshes or masks, as the release's frame list lists every sequence of a subject.
         color: RGB value of every image.
+        focal_scale: camera id -> factor on its focal length, see `make_rig`.
     """
     sequences = sequences if sequences is not None else {'SEN_first_sentence': 3, 'SEN_second_sentence': 2}
     folder = f'm--{date}--0000--{subject}--GHS'
     capture_dir, mask_root = Path(root) / folder, Path(mask_dir) / folder
     capture_dir.mkdir(parents=True, exist_ok=True)
-    cameras = make_rig()
+    cameras = make_rig(focal_scale)
     write_krt(capture_dir / 'KRT', cameras)
     capture = SyntheticMultifaceCapture(root=Path(root), mask_dir=Path(mask_dir), folder=folder, cameras=cameras)
 

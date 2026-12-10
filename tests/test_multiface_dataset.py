@@ -129,13 +129,49 @@ def test_registered_vertices_project_inside_the_foreground_mask_in_every_view(ca
             assert (mask[view, rows, cols] > 0.5).all(), (sample['frame'], view)
 
 
+# Ava-256's cameras: f = 1937 to 1954 px in its 786-row images, i.e. about 2.48 image heights
+AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
+
+
+def test_every_camera_is_framed_with_ava_256s_focal_length(capture):
+    # Without a head crop, the 128-row image has Ava's focal length in image heights
+    sample = build_dataset(capture, head_crop=False)[0]
+    fy = sample['fxfycxcy'][:, 1].double().numpy()  # in image heights
+    np.testing.assert_allclose(fy, AVA_FOCAL_PER_IMAGE_HEIGHT, rtol=0.01)
+    np.testing.assert_allclose(sample['fxfycxcy'][:, 0].double().numpy() * WIDTH / HEIGHT, fy, rtol=0.02)
+
+
+def head_in_crop(sample, view):
+    """Height of the registered mesh and area of the foreground mask in `view`, as fractions of the crop."""
+    xy = project(sample, view, sample['verts'].double().numpy())
+    mask = sample['mask'][view, 0].numpy()
+    return (xy[:, 1].max() - xy[:, 1].min()) / CROP_HEIGHT, (mask > 0.5).mean()
+
+
+def test_a_longer_lens_frames_the_head_like_the_others(tmp_path):
+    camera = synth.SLOT_CAMERAS[0]  # fills slot 0 in both captures
+    normal = synth.write_capture(tmp_path / 'normal', tmp_path / 'normal masks')
+    zoomed = synth.write_capture(tmp_path / 'zoomed', tmp_path / 'zoomed masks', focal_scale={camera: 1.5})
+    reference, long_lens = build_dataset(normal)[0], build_dataset(zoomed)[0]
+    assert reference['camera'][0] == long_lens['camera'][0] == int(camera)
+
+    mesh_height, mask_area = head_in_crop(reference, 0)
+    long_mesh_height, long_mask_area = head_in_crop(long_lens, 0)
+    assert long_mesh_height == pytest.approx(mesh_height, rel=0.02)
+    assert long_mask_area == pytest.approx(mask_area, rel=0.15)  # a disk of ~150 px, nearest-neighbour resized
+    # image content and intrinsics agree: the mesh still projects inside the mask
+    xy = project(long_lens, 0, long_lens['verts'].double().numpy())
+    cols, rows = np.floor(xy).astype(int).T
+    assert (long_lens['mask'][0, 0].numpy()[rows, cols] > 0.5).all()
+
+
 def test_images_get_ava_256s_colour_correction(tmp_path):
     color = (37, 142, 201)
     capture = synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks', color=color)
     image = build_dataset(capture)[0]['image'].numpy()
     expected = ava256_linear2srgb(np.array(color, dtype=np.float32) / 255)
-    for channel in range(3):
-        np.testing.assert_allclose(image[:, channel], expected[channel], atol=1 / 255 + 1e-6)
+    for channel in range(3):  # the median: the zoom to Ava's focal length pads image borders with black
+        np.testing.assert_allclose(np.median(image[:, channel]), expected[channel], atol=1 / 255 + 1e-6)
 
 
 # --- clip mode ---

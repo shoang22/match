@@ -17,6 +17,12 @@ The release has no foreground masks; they come from `mask_directory`, with the i
 Multiface comes from the same Mugsy capture setup as Ava-256 and keeps its conventions: calibration (K as
 stored, undistorted images), the head pose, the tracked mesh's 7306 vertices in the template's order (mapped to
 the 5741 cleaned vertices as Ava-256's are, #75) and the images' colour correction.
+
+Framing: most of Multiface's cameras have longer lenses than Ava-256's (f about 3.8 image heights against Ava's
+2.48), so at Ava's image size and head crop the head would be 1.5x larger and cut off. Each camera's images,
+masks, segmentations and UV maps are therefore zoomed about its principal point to Ava's focal length (in image
+heights), padding with zeros, and its K is scaled to match. The base class's resize and head crop then frame the
+head as in an Ava-256 crop.
 """
 import json
 import logging
@@ -24,6 +30,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -34,6 +41,8 @@ logger = logging.getLogger(__name__)
 asset_dir = 'assets'
 VALIDATION_IDS_PATH = f'{asset_dir}/multiface/validation_ids.json'
 NUM_TRACKED_VERTS = 7306
+# Ava-256's cameras: f = 1937 to 1954 px in MATCH's 786-row Ava images
+AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
 
 
 def load_validation_ids(path: str = VALIDATION_IDS_PATH) -> List[str]:
@@ -94,6 +103,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         self.krt_dict = self._load_krt()
         self._flag_missing_files()
         self._read_native_size()
+        self._zoom_to_ava_focal_length()
 
     def _load_frame_list(self):
         downloaded = {p.name for p in (self.dir / 'images').iterdir() if p.is_dir()} \
@@ -162,6 +172,32 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
                              f'{sorted(set(sizes.values()))}')
         self.native_width, self.native_height = sizes.popitem()[1] if sizes else (0, 0)
 
+    def _zoom_to_ava_focal_length(self):
+        """Per camera, the zoom that gives it Ava-256's focal length in image heights; K is scaled to match.
+
+        The zoom is about the principal point, which therefore stays where it is.
+        """
+        self.zoom = {}
+        for camera_id, krt in self.krt_dict.items():
+            K = krt['intrin'].copy()
+            focal = (K[0, 0] + K[1, 1]) / 2
+            zoom = AVA_FOCAL_PER_IMAGE_HEIGHT * self.native_height / focal
+            K[0, 0] *= zoom
+            K[1, 1] *= zoom
+            krt['intrin'] = K
+            self.zoom[camera_id] = (zoom, K[0, 2], K[1, 2])
+
+    def _zoomed(self, img: np.ndarray, camera_id: str, interpolation) -> np.ndarray:
+        """`img` (HxWxC, at any resolution of the camera's full image) zoomed by the camera's zoom about its
+        principal point, padded with zeros."""
+        zoom, cx, cy = self.zoom[camera_id]
+        H, W = img.shape[:2]
+        # principal point in this image's pixels (pixel centers at +0.5), then the affine map on pixel indices
+        cx, cy = cx * W / self.native_width, cy * H / self.native_height
+        M = np.array([[zoom, 0, (1 - zoom) * (cx - 0.5)], [0, zoom, (1 - zoom) * (cy - 0.5)]], dtype=np.float64)
+        out = cv2.warpAffine(img, M, (W, H), flags=interpolation, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        return out.reshape(img.shape)
+
     def get_krt_dict(self):
         return self.krt_dict
 
@@ -212,29 +248,37 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
             raise FileNotFoundError(f'{self.image_path(frame_id, camera_id)} does not exist')
 
     def load_image(self, frame_id: str, camera_id: str) -> np.ndarray:
-        """HxWx3 uint8, with Ava-256's colour correction: Multiface images are linear, as Ava-256's are."""
+        """HxWx3 uint8, with Ava-256's colour correction (Multiface images are linear, as Ava-256's are) and
+        zoomed to Ava-256's focal length."""
         with Image.open(self.image_path(frame_id, camera_id)) as img:
             img = np.asarray(img.convert('RGB')).astype(np.float32) / 255
         img = ava256_dataset.ava256_linear2srgb(img, dim=-1)
-        return np.clip(np.round(img * 255), 0, 255).astype(np.uint8)
+        img = np.clip(np.round(img * 255), 0, 255).astype(np.uint8)
+        return self._zoomed(img, camera_id, cv2.INTER_LINEAR)
 
-    def _read_single_channel(self, path: Path) -> np.ndarray:
+    def _read_single_channel(self, path: Path, camera_id: str) -> np.ndarray:
         with Image.open(path) as img:
             if img.mode == 'P':
                 img = img.convert('L')
             arr = np.asarray(img)
         if arr.ndim == 3:
             arr = arr[..., 0]
-        return arr[..., None]
+        return self._zoomed(np.ascontiguousarray(arr[..., None]), camera_id, cv2.INTER_NEAREST)
 
     def load_fg_mask(self, frame_id: str, camera_id: str) -> np.ndarray:
-        return self._read_single_channel(self.mask_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png')
+        return self._read_single_channel(
+            self.mask_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id)
 
     def load_sg(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
         if self.segmentation_dir is None:
             return None
         return self._read_single_channel(
-            self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png')
+            self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id)
+
+    def load_uv(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
+        """TEMPEH's UV map, expected in the camera's own (unzoomed) framing, zoomed like the image."""
+        uv = super().load_uv(frame_id, camera_id)
+        return None if uv is None else self._zoomed(np.ascontiguousarray(uv), camera_id, cv2.INTER_NEAREST)
 
 
 class MultifaceMultiCaptureDataset(base_dataset.BaseMultiCaptureDataset):
