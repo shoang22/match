@@ -318,11 +318,22 @@ The subset is 244 GB: metadata (`KRT` calibration, `frame_list.txt`), tracked me
 - **Subjects.** 8 training subjects (`002914589`, `6795937`, `6674443`, `2183941`, `002643814`, `7889059`, `002757580`, `002421669`) and 3 held-out subjects (`8870559`, `5372021`, `002645310`), listed in `heldout_subjects`. `002914589` (2 sentences, 10 GB) is the smallest training subject, for the local smoke run. `5067077` and `002539136` are left out because their world frames are rotated away from the face (`excluded_subjects`).
 - **Sequences.** Speech sentences (`SEN_*`) only, 96-168 frames (3-6 s at 30 fps) each. Training subjects have up to 4 sentences. Each held-out subject has the evaluation sentence `SEN_a_good_morrow_to_you_my_boy` and the validation sentence `SEN_she_always_jokes_about_too_much_garlic_in_his_food`, and no training subject has either script. The evaluation sequence is `8870559` / `SEN_a_good_morrow_to_you_my_boy` (`evaluation`).
 - **Cameras.** 15 per subject: the 12 that MATCH's camera-angle rule picks for `AVA_CAMERA_ANGLES`, in that order, then 3 for `extra_camera_angles` (`[10, 10]`, `[-30, 15]`, `[60, 0]`). The 3 extra cameras are the held-out cameras of the evaluation and spare render targets for training subjects. Camera directions are taken in Multiface's world frame, which is oriented like Ava-256's, from the subject's median head position (`head_center_mm`). `camera_angles` gives each camera's azimuth and elevation.
-- The release has no foreground masks. They come from Sapiens (#70).
+- The release has no foreground masks. They come from Sapiens; see [Masks and segmentations](#masks-and-segmentations).
 
 Only the subjects, sequences and cameras listed in the subset file are on disk. A dataset should take its cameras and sequences from this file, not from `KRT` or `frame_list.txt`, which list all of them.
 
 The same command works on Hopper. Run it on the login node or in a CPU job, with `--dest` under `$SCRATCH`, since compute nodes may have no internet. Extracted files get the current time as their modification time, so the 90-day scratch purge counts from the download, not from the release's 2019-2021 dates.
+
+### Masks and segmentations
+The release has no foreground masks, so they come from Sapiens, together with the part segmentations that MATCH's `noloss_masks` read. `scripts/sapiens/segment_multiface.py` runs the Sapiens 1B Goliath segmentation checkpoint once per image of the subset, with the model, the 28 labels (`assets/sapiens/segmentation_labels.json`) and the preprocessing of Ava-256's segmentations: gamma 2.2 on the linear PNGs, a squash to 1024x768 (Multiface's images have Ava-256's aspect ratio), and the logits upsampled to the raw image size before the argmax. From each image's class map it writes two single-channel PNGs at the raw size, in the image tree's layout:
+- `data/multiface_preprocessed/sapiens_segmentations/sapiens_1b/<capture folder>/<sequence>/<camera>/<frame>.png`: the class index per pixel. Pass the root as the dataset's `sapiens_segmentation_directory`.
+- `data/multiface_preprocessed/masks_sapiens/<capture folder>/<sequence>/<camera>/<frame>.png`: 255 where the class is not `Background`, else 0. Pass the root as `mask_directory`.
+
+It needs the `sapiens_lite` environment and the checkpoint described under [Mask folder](#mask-folder). To run it on the whole subset:
+```bash
+condor/run.py configs/sapiens/segment_multiface.gin   # or the command at the top of scripts/sapiens/segment_multiface.py
+```
+It takes about 3 hours for the subset's 76k images on an RTX 4090. A subject is processed only once all its selected images are on disk, so subjects still downloading are skipped and reported. Images that already have both outputs are skipped, so the same command finishes the remaining subjects after the download, or resumes after an interruption. `--subjects` limits the run to some subjects. For each finished subject it writes two contact sheets of one frame across the subject's cameras, `contact_sheets/<capture folder>.png` under each output root: check the mask overlay for hair and the shoulders, and the part labels for hands and clothing.
 
 The topology check (`tests/test_multiface_topology.py`) needs one subject's metadata and the tracked meshes of one sequence, about 40 MB:
 ```bash
