@@ -1,5 +1,5 @@
-"""Sequence evaluation of MATCH: a prediction for every frame of an Ava-256 segment, rendered from held-out
-cameras that are never inputs. Per-frame MATCH runs an independent forward pass per frame; a temporal
+"""Sequence evaluation of MATCH: a prediction for every frame of a sequence (an Ava-256 segment, a Multiface sequence),
+rendered from held-out cameras that are never inputs. Per-frame MATCH runs an independent forward pass per frame; a temporal
 checkpoint runs on windows of frames and keeps each frame from one window (sliding or block mode).
 
 Flicker-only run: with no held-out cameras (e.g. a calibrated capture whose cameras are all inputs), the

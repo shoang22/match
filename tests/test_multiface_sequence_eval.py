@@ -6,9 +6,11 @@ and passes it to scripts/match/eval_sequence.py's functions, as the run does. Im
 runner (~12 s). CPU; needs assets/.
 Run: CUDA_VISIBLE_DEVICES= conda run -n match python -m pytest -q tests/test_multiface_sequence_eval.py
 """
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import gin
 import pytest
 
 if not Path('assets').exists():
@@ -18,6 +20,7 @@ import eval_sequence_script  # noqa: E402
 import synthetic_multiface as synth  # noqa: E402
 import tiny_match  # noqa: E402
 from match.sequence_eval import metrics as seq_metrics  # noqa: E402
+from match.options import Options  # noqa: E402
 from match.sequence_eval.frames import HeldOutCameraError  # noqa: E402
 
 eval_sequence = eval_sequence_script.load()
@@ -119,3 +122,46 @@ def test_a_capture_type_that_does_not_know_its_frame_rate_needs_the_configured_v
     assert eval_sequence.resolve_capture_fps(capture, configured=10) == 10
     with pytest.raises(ValueError, match='capture_fps'):
         eval_sequence.resolve_capture_fps(capture, configured=None)
+
+
+# --- the eval config ---
+
+CONFIG = 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
+SUBSET = json.loads(Path('configs/data/multiface_subset.json').read_text())
+EVALUATION = SUBSET['evaluation']
+
+
+@pytest.fixture
+def eval_config():
+    """The config's Options, as the run builds them (macros resolved); its other bindings stay queryable."""
+    gin.clear_config()
+    gin.parse_config_files_and_bindings(config_files=[CONFIG], bindings=[], skip_unknown=True)
+    yield Options()
+    gin.clear_config()
+
+
+def test_the_eval_config_evaluates_the_subsets_heldout_sequence_with_pretrained_per_frame_match(eval_config):
+    (params,) = eval_config.val_loader_params
+    kwargs = params['kwargs']['dataset_kwargs']
+    assert params['cls'] == 'multiface'
+    assert kwargs['only_subjects'] == [EVALUATION['subject']] and EVALUATION['subject'] in SUBSET['heldout_subjects']
+    assert kwargs['segment'] == EVALUATION['sequence'] and kwargs['frame_stride'] == 1 and kwargs['nframes'] == -1
+    assert eval_config.load_pretrained_model == 'assets/pretrained_models/match/uv_res_1024'
+    assert eval_config.load_pretrained_model_ckpt == 860_000
+    assert eval_config.temporal is False
+
+
+def test_the_eval_configs_heldout_cameras_are_the_subsets_and_none_is_an_input_camera(eval_config):
+    (params,) = eval_config.val_loader_params
+    kwargs = params['kwargs']['dataset_kwargs']
+    subject = SUBSET['subjects'][EVALUATION['subject']]
+    heldout = gin.query_parameter('%HELDOUT_CAMERA_IDS')  # eval_sequence.heldout_camera_ids
+
+    assert heldout == EVALUATION['heldout_cameras']
+    assert not set(heldout) & set(subject['cameras'][:12])  # the 12 the camera-angle slots pick
+    assert kwargs['camera_angles'] == SUBSET['camera_angles']
+    assert kwargs['extra_camera_angles'] == [subject['camera_angles'][c] for c in heldout]
+
+
+def test_the_eval_config_reads_capture_fps_from_the_data(eval_config):
+    assert gin.query_parameter('%CAPTURE_FPS') is None  # eval_sequence.capture_fps = %CAPTURE_FPS

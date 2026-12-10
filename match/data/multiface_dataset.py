@@ -307,7 +307,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         mesh_dir = self.dir / 'tracked_mesh' / self.get_sequenceid(frame_id)
         headpose = np.eye(4, dtype=np.float32)
         headpose[:3] = np.loadtxt(mesh_dir / f'{frame_id}_transform.txt', dtype=np.float32)
-        verts_path = mesh_dir / f'{frame_id}.bin'
+        verts_path = self.tracked_mesh_path(frame_id)
         if not verts_path.exists() and not self.require_verts:
             verts = np.zeros((NUM_TRACKED_VERTS, 3), dtype=np.float32)
         else:
