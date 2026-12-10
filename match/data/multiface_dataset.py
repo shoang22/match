@@ -20,11 +20,14 @@ the 5741 cleaned vertices as Ava-256's are, #75) and the images' colour correcti
 
 Framing: most of Multiface's cameras have longer lenses than Ava-256's (f about 3.8 image heights against Ava's
 2.48), so at Ava's image size and head crop the head would be 1.5x larger and cut off. Each camera's images,
-masks, segmentations and UV maps are therefore zoomed about its principal point to Ava's focal length (in image
-heights), padding with zeros, and its K is scaled to match. The base class's resize and head crop then frame the
-head as in an Ava-256 crop. In `sg_parts` the padding is labelled PADDING_SEGMENTATION_CLASS, a class in the
-training configs' `noloss_masks`, so the image losses ignore it (a config whose `noloss_masks` lacks that class
-would supervise the padding as black background).
+masks and segmentations are therefore zoomed about its principal point to Ava's focal length (in image heights),
+padding with zeros, and its K is scaled to match. The base class's resize and head crop then frame the head as in
+an Ava-256 crop. In `sg_parts` the padding is labelled PADDING_SEGMENTATION_CLASS, a class in the training
+configs' `noloss_masks`, so the image losses ignore it (a config whose `noloss_masks` lacks that class would
+supervise the padding as black background).
+
+TEMPEH's UV maps (`uv_directory`, #71) are read as they are, not zoomed: TEMPEH renders them with the cameras of
+its own samples from this dataset, which are already zoomed (configs/tempeh/save_predictions_multiface.yml).
 """
 import json
 import logging
@@ -291,11 +294,6 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         return self._read_single_channel(
             self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id,
             border_value=padding_label)
-
-    def load_uv(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
-        """TEMPEH's UV map, expected in the camera's own (unzoomed) framing, zoomed like the image."""
-        uv = super().load_uv(frame_id, camera_id)
-        return None if uv is None else self._zoomed(np.ascontiguousarray(uv), camera_id, cv2.INTER_NEAREST)
 
 
 class MultifaceMultiCaptureDataset(base_dataset.BaseMultiCaptureDataset):

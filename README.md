@@ -324,6 +324,13 @@ Only the subjects, sequences and cameras listed in the subset file are on disk. 
 
 The same command works on Hopper. Run it on the login node or in a CPU job, with `--dest` under `$SCRATCH`, since compute nodes may have no internet. Extracted files get the current time as their modification time, so the 90-day scratch purge counts from the download, not from the release's 2019-2021 dates.
 
+### TEMPEH coarse meshes
+`configs/tempeh/save_predictions_multiface.yml` runs the Ava-trained TEMPEH over every frame of every subset subject, training and held-out, at stride 1 (#71). It needs the Sapiens foreground masks under `mask_dir` (#70), because TEMPEH blacks out the background with them:
+```bash
+PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl python condor/run.py configs/tempeh/save_predictions_multiface.yml
+```
+It writes `verts.npy` and 12 UV maps per frame to `data/tempeh_predictions/multiface/subset_stride1/multiface/<subject>/<sequence>/<frame>/`, about 4.3 GB for the subset's 5,094 frames. Point the `multiface` dataset's `coarse_mesh_directory` and `uv_directory` there. TEMPEH sees each camera zoomed to Ava-256's focal length, as MATCH does, and renders the UV maps with those cameras, so the dataset reads them without zooming them again.
+
 The topology check (`tests/test_multiface_topology.py`) needs one subject's metadata and the tracked meshes of one sequence, about 40 MB:
 ```bash
 condor/run.py configs/data/download_multiface_topology_check.gin
