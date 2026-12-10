@@ -1,0 +1,172 @@
+"""The temporal fine-tune configs on Multiface (#72): the fine-tune, its trajectory smoothness loss on/off variants
+and their single-GPU smoke tests, as scripts/match/train_match.py parses them.
+
+They include the pretrained uv_res_1024 config, so they need assets/.
+
+    CUDA_VISIBLE_DEVICES= conda run -n match python -m pytest -q tests/test_multiface_training_configs.py
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+if not Path('assets').exists():
+  pytest.skip('assets/ is missing; see the worktree section of CLAUDE.md', allow_module_level=True)
+
+from training_configs import parsed_options  # noqa: E402
+
+PRETRAINED_CONFIG = 'assets/pretrained_models/match/uv_res_1024/config_0.gin'
+AVA_CONFIG = 'configs/match/train_temporal_match.gin'
+AVA_TEMPORAL_LOSS_CONFIG = 'configs/match/train_temporal_match_temporal_loss.gin'
+CONFIG = 'configs/match/train_temporal_match_multiface.gin'
+TEMPORAL_LOSS_CONFIG = 'configs/match/train_temporal_match_multiface_temporal_loss.gin'
+SMOKE_CONFIG = 'configs/match/train_temporal_match_multiface_smoketest.gin'
+TEMPORAL_LOSS_SMOKE_CONFIG = 'configs/match/train_temporal_match_multiface_temporal_loss_smoketest.gin'
+
+
+def subset() -> dict:
+  with open('configs/data/multiface_subset.json') as f:
+    return json.load(f)
+
+
+def train_dataset(opt) -> dict:
+  return opt.train_loader_params['kwargs']['dataset_kwargs']
+
+
+def test_the_fine_tune_trains_temporal_match_from_the_pretrained_weights_with_the_backbone_frozen():
+  opt = parsed_options(CONFIG)
+  dataset = train_dataset(opt)
+
+  assert opt.train_loader_params['cls'] == 'multiface'  # Multiface only
+  assert opt.temporal and opt.temporal_freeze_spatial and opt.temporal_spatial_lr is None
+  assert opt.load_pretrained_model == 'assets/pretrained_models/match/uv_res_1024'
+  assert opt.load_pretrained_model_ckpt == 860_000
+  # clips at Multiface's 30 fps: every frame, never skipping one
+  assert dataset['clip_length'] == opt.clip_length >= 3 and dataset['clip_stride'] == 1
+  assert dataset['frame_stride'] == 1
+  assert opt.num_input_views == opt.num_views == opt.num_render_views == 12
+  # a fine-tune from step 0 must not redo the pretrained run's geometry-only phase and LPIPS warmup
+  assert opt.geom_only_steps == 0 and opt.lpips_warmup_end == 0
+
+
+def test_the_fine_tune_weighs_geometry_and_image_losses_as_the_pretrained_model_on_ava256():
+  # Multiface has registered meshes, so the geometry losses are on, at the pretrained Ava-256 weights
+  opt, pretrained = parsed_options(CONFIG), parsed_options(PRETRAINED_CONFIG)
+
+  assert opt.mesh_vert_weight == pretrained.mesh_vert_weight[0] == 1e-3  # the lists are [Ava-256, NeRSemble]
+  assert opt.xyz_weight == pretrained.xyz_weight[0] == 1e-3
+  for k in ('l1_weight', 'ssim_weight', 'lpips_weight', 'render_weight', 'scale_weight'):
+    assert getattr(opt, k) == getattr(pretrained, k), k
+
+
+def test_the_fine_tune_keeps_the_zoom_padding_and_the_pretrained_body_parts_out_of_the_image_losses():
+  # train_temporal_match.gin turns the body-part loss masks off; the Multiface dataset labels the padding of its zoom
+  # with a class that must stay in them, or the padding is supervised as black background
+  from match.data.multiface_dataset import PADDING_SEGMENTATION_CLASS
+  opt, pretrained = parsed_options(CONFIG), parsed_options(PRETRAINED_CONFIG)
+
+  assert PADDING_SEGMENTATION_CLASS in opt.noloss_masks
+  assert opt.noloss_masks == pretrained.noloss_masks
+  for dataset in [train_dataset(opt)] + [p['kwargs']['dataset_kwargs'] for p in opt.val_loader_params]:
+    assert dataset['sapiens_segmentation_directory'] == 'data/sapiens_segmentations/multiface/sapiens_1b'
+
+
+def multiface_subjects_kept(dataset_kwargs, subjects, root) -> set[str]:
+  """The subjects among `subjects` that the Multiface dataset keeps with `dataset_kwargs`'s subject split."""
+  from match.data.multiface_dataset import MultifaceMultiCaptureDataset
+  for i, sid in enumerate(sorted(subjects)):
+    (root / f'm--20180101--{i:04d}--{sid}--GHS').mkdir(parents=True, exist_ok=True)
+  captures, dirs = MultifaceMultiCaptureDataset.folder_parser(str(root), training=dataset_kwargs.get('training'))
+  captures, _ = MultifaceMultiCaptureDataset.filter_captures(
+      str(root), captures, dirs, exclude_subjects=dataset_kwargs.get('exclude_subjects', []),
+      only_subjects=dataset_kwargs.get('only_subjects', []))
+  return {c.sid for c in captures}
+
+
+@pytest.mark.parametrize('training', [True, None], ids=['split', 'no-split'])
+def test_the_fine_tune_lists_the_heldout_subjects_and_never_trains_on_them(tmp_path, training):
+  # with training=None the dataset keeps everyone, as if the validation-ids asset were missing or changed: the config's
+  # own list must still keep the held-out subjects out
+  heldout, everyone = set(subset()['heldout_subjects']), set(subset()['subjects'])
+  dataset = dict(train_dataset(parsed_options(CONFIG)), training=training)
+
+  assert set(dataset['exclude_subjects']) == heldout
+  assert multiface_subjects_kept(dataset, everyone, tmp_path) == everyone - heldout
+
+
+def test_validation_scores_clips_of_the_heldout_subjects_at_the_training_frame_rate(tmp_path):
+  opt = parsed_options(CONFIG)
+  train = train_dataset(opt)
+  heldout, everyone = set(subset()['heldout_subjects']), set(subset()['subjects'])
+
+  assert opt.val_loader_params
+  for val in opt.val_loader_params:
+    dataset = val['kwargs']['dataset_kwargs']
+    assert val['cls'] == 'multiface'
+    assert multiface_subjects_kept(dataset, everyone, tmp_path) == heldout
+    assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
+        train['clip_length'], train['clip_stride'], 1)
+    # checkpoints are not chosen on the sequence that evaluates them
+    assert subset()['evaluation']['sequence'] in dataset['skip_sequences']
+
+
+def test_the_fine_tune_trains_without_the_trajectory_smoothness_loss():
+  assert parsed_options(CONFIG).temporal_loss_weight == 0
+
+
+def test_the_trajectory_smoothness_variant_is_the_fine_tune_plus_the_loss():
+  base, opt = parsed_options(CONFIG), parsed_options(TEMPORAL_LOSS_CONFIG)
+
+  assert opt.temporal_loss_weight > 0
+  for k in ('temporal', 'clip_length', 'temporal_freeze_spatial', 'train_loader_params', 'val_loader_params',
+            'optimizer', 'lr_scheduler', 'load_pretrained_model', 'load_pretrained_model_ckpt', 'grad_checkpoint',
+            'num_input_views', 'num_render_views', 'geom_only_steps', 'max_train_steps', 'mesh_vert_weight',
+            'xyz_weight', 'noloss_masks'):
+    assert getattr(opt, k) == getattr(base, k), k
+  assert opt.base_folder != base.base_folder
+
+
+def test_the_trajectory_smoothness_weight_is_rebalanced_for_30_fps_not_reused_from_ava256():
+  # Ava-256's weight was set on clips at 7.5 fps. A second difference of smooth motion scales with the square of the
+  # time between frames, so 4x the frame rate makes it 16x smaller and its square up to 256x smaller. The weight is
+  # raised within that range, and the colour term keeps its ratio to the position term.
+  ava, opt = parsed_options(AVA_TEMPORAL_LOSS_CONFIG), parsed_options(TEMPORAL_LOSS_CONFIG)
+
+  assert 16 <= opt.temporal_loss_weight / ava.temporal_loss_weight <= 256
+  assert opt.temporal_loss_rgb_weight == ava.temporal_loss_rgb_weight
+
+
+def test_the_smoke_config_trains_a_few_steps_on_clips_of_4_of_one_multiface_subject():
+  default, smoke = parsed_options(CONFIG), parsed_options(SMOKE_CONFIG)
+  dataset = train_dataset(smoke)
+
+  assert smoke.max_train_steps <= 10 and smoke.save_freq <= smoke.max_train_steps
+  assert smoke.eval_freq <= smoke.max_train_steps and smoke.max_val_steps == 1
+  assert smoke.train_loader_params['cls'] == 'multiface'
+  assert dataset['only_subjects'] == [subset()['smoke_test_subject']]
+  assert dataset['clip_length'] == smoke.clip_length == 4 and dataset['clip_stride'] == 1
+  assert dataset['frame_stride'] == 1
+  # the smoke subject has registered meshes, so the geometry losses stay on
+  assert smoke.mesh_vert_weight > 0 and smoke.xyz_weight > 0
+  for val in smoke.val_loader_params:
+    val_dataset = val['kwargs']['dataset_kwargs']
+    assert val_dataset['only_subjects'] == [subset()['smoke_test_subject']]
+    assert (val_dataset['clip_length'], val_dataset['clip_stride']) == (4, 1)
+  for k in ('temporal', 'grad_checkpoint', 'temporal_freeze_spatial', 'temporal_spatial_lr', 'load_pretrained_model',
+            'load_pretrained_model_ckpt', 'num_input_views', 'num_views', 'num_render_views', 'optimizer',
+            'noloss_masks', 'temporal_loss_weight', 'mesh_vert_weight', 'xyz_weight'):
+    assert getattr(smoke, k) == getattr(default, k), k
+  assert smoke.base_folder != default.base_folder
+
+
+def test_the_trajectory_smoothness_smoke_config_is_its_config_on_the_smoke_setup():
+  opt, smoke, base_smoke = (
+      parsed_options(TEMPORAL_LOSS_CONFIG), parsed_options(TEMPORAL_LOSS_SMOKE_CONFIG), parsed_options(SMOKE_CONFIG))
+
+  for k in ('temporal', 'temporal_loss_weight', 'temporal_loss_rgb_weight', 'optimizer', 'temporal_freeze_spatial',
+            'load_pretrained_model', 'grad_checkpoint', 'num_input_views', 'num_render_views', 'noloss_masks'):
+    assert getattr(smoke, k) == getattr(opt, k), k
+  for k in ('train_loader_params', 'val_loader_params', 'max_train_steps', 'lr_scheduler', 'xyz_weight',
+            'mesh_vert_weight'):
+    assert getattr(smoke, k) == getattr(base_smoke, k), k
+  assert smoke.base_folder not in (opt.base_folder, base_smoke.base_folder)
