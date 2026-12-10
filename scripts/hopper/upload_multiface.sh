@@ -3,7 +3,8 @@
 # gitignored data/ and assets/ into <root> on Hopper (default /scratch/<user>/match):
 #   - Sapiens foreground masks and part segmentations (#70) and TEMPEH predictions (#71) of the Multiface subset
 #   - the assets training loads: the pretrained uv_res_1024 model, the Sapiens 1B encoder, the Ava-256 template
-#     assets, the Sapiens label names and the Multiface validation ids
+#     assets, a few FLAME and NeRSemble files that importing MATCH reads,
+#     the Sapiens label names and the Multiface validation ids
 # The raw subset is not uploaded: Hopper downloads it with scripts/data/download_multiface.py (see the README).
 #
 #   scripts/hopper/upload_multiface.sh <user>@hopper.orc.gmu.edu [<root>]
@@ -31,6 +32,13 @@ UPLOADS=(
   assets/pretrained_models/match/uv_res_1024
   assets/sapiens/checkpoints/torchscript/pretrain/checkpoints/sapiens_1b
   assets/sapiens/segmentation_labels.json
+  # opened when match.data is imported or MatchModel is built, though the fine-tune uses no NeRSemble or FLAME data
+  assets/nersemble/validation_ids.json
+  assets/flame/FLAME_2023.pkl
+  assets/flame/head_template_mesh.obj
+  assets/flame/landmark_embedding_with_eyes.npy
+  assets/flame/mapping_ava2flame.npz
+  assets/flame/vertex_groups.json
 )
 
 for path in "${UPLOADS[@]}"; do
