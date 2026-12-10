@@ -165,3 +165,12 @@ def test_the_eval_configs_heldout_cameras_are_the_subsets_and_none_is_an_input_c
 
 def test_the_eval_config_reads_capture_fps_from_the_data(eval_config):
     assert gin.query_parameter('%CAPTURE_FPS') is None  # eval_sequence.capture_fps = %CAPTURE_FPS
+
+
+def test_the_eval_configs_grid_video_shows_every_frame_of_a_30_fps_sequence(eval_config):
+    # 123 frames whose IDs step by 3 on the 90-per-second clock, as the evaluation sequence's
+    frame_ids = [f'{49788 + 3 * i:06d}' for i in range(123)]
+
+    schedule = eval_sequence.seq_outputs.output_frame_schedule(frame_ids, gin.query_parameter('eval_sequence.fps'), 90)
+
+    assert sorted(set(schedule)) == list(range(123))

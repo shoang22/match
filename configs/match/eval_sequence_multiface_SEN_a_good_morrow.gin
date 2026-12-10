@@ -10,13 +10,20 @@
 #   0. Data: the Multiface subset (configs/data/multiface_subset.json: images, tracked meshes and metadata of 8870559),
 #      #70's Sapiens masks under MULTIFACE_MASK_DIR and #71's TEMPEH coarse meshes and UV maps under MULTIFACE_UV_DIR
 #      (configs/tempeh/save_predictions_multiface.yml, which covers every frame of every subset sequence).
-#   1. The command on the first line. It needs the whole 24 GB GPU (see configs/match/eval_sequence_SEN_a_good_morrow.gin,
-#      which runs TCE049's 40 frames in ~27 min, 30-50 s per frame); 123 frames take about 1-1.5 h.
+#   1. The command on the first line. On the RTX 4090: 8 min in total (about 1.5 s per frame, then RAFT on the CPU and
+#      video encoding), nvidia-smi peak 17.7 GB of 24.5 GB with ~1.3 GB held by the display.
+#
+# Image quality: #70's masks include some dark studio background next to the hair and the neck, which MATCH renders
+# white. The dataset takes the background patches out of the mask (#76, multiface_dataset.studio_background), which
+# raised masked PSNR / SSIM / LPIPS on the held-out cameras from 10.70 / 0.601 / 0.360 to 12.53 / 0.628 / 0.341. Most of
+# the error left is the prediction: MATCH renders the face's edge at the left image border faded, and the shoulders, the
+# chair headrest and flyaway hair are missing. Thin dark fringe along the hair outline (gaps narrower than 8 px at 2048
+# rows) stays in the mask.
 #
 # Capture fps: not set here. The Multiface capture reports its frame IDs per second from frame_list.txt (frame IDs step by
 # 3 at 30 fps, so 90 per second), and the run stops if a configured CAPTURE_FPS disagrees.
 #
-# Output (OUT_DIR): as the included config's (grid.mp4 at 24 fps in real time, preview.mp4, metrics.json, plots).
+# Output (OUT_DIR): as the included config's (grid.mp4 at 30 fps in real time, preview.mp4, metrics.json, plots).
 
 include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
 NAME = 'eval_sequence-multiface-SEN_a_good_morrow'
@@ -32,6 +39,9 @@ FRAME_STRIDE = 1  # every frame: Multiface's frames are 1/30 s apart
 NFRAMES = -1
 CAPTURE_FPS = None  # read from the capture's frame list (90)
 PREVIEW_FPS = 10    # source frames per second in preview.mp4 (the source has 30 per second)
+# grid.mp4 plays in real time at the source's 30 fps, one source frame per video frame (at the included config's 24 fps
+# a 1/30 s source frame would be shorter than a video frame, and the run refuses that)
+eval_sequence.fps = 30
 
 # Held-out cameras (never inputs): the subset's 3 extra cameras of subject 8870559, with their exact [az, el] in degrees
 # from the subject's head (configs/data/multiface_subset.json). The subset downloads 15 cameras per subject, 12 of which
