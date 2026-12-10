@@ -294,6 +294,17 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         """The capture's registered meshes (kinematic tracking), one NNNNNN.ply per frame."""
         return self.dir / "kinematic_tracking" / "registration_vertices.zip"
 
+    def missing_registered_meshes(self) -> Optional[str]:
+        """Why the capture has no registered meshes on disk (naming the missing file), or None if it has them.
+
+        The sequence evaluation scores correspondence error only on captures that answer None.
+        """
+        archive = self.registered_mesh_archive
+        if not archive.is_file():
+            return (f'no registered meshes on disk: {archive} is missing (scripts/data/download_ava256.py '
+                    '--assets kinematic_tracking)')
+        return None
+
     def load_verts(self, frame_id: str) -> np.ndarray:
         zip_file_path = self.registered_mesh_archive
         if not zip_file_path.exists() and not self.require_verts:

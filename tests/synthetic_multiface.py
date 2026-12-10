@@ -154,13 +154,14 @@ def segmentation_image(camera, pose):
 
 def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=None, missing_images=(),
                   missing_masks=(), sequences_not_downloaded=(), color=IMAGE_COLOR, focal_scale=None,
-                  segmentation_dir=None):
+                  segmentation_dir=None, missing_meshes=()):
     """Writes one subject's capture.
 
     Args:
         sequences: sequence name -> number of frames. Frame ids step by 3 (Multiface's 30 fps on a 90 Hz clock)
             and run on from one sequence to the next.
         missing_images / missing_masks: (frame id, camera id) pairs to leave out.
+        missing_meshes: frame ids whose tracked mesh (`<frame>.bin`) is left out; the head pose is still written.
         sequences_not_downloaded: sequence name -> number of frames, listed in frame_list.txt but without
             images, meshes or masks, as the release's frame list lists every sequence of a subject.
         color: RGB value of every image.
@@ -196,7 +197,8 @@ def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=
             capture.headposes[frame_id] = pose
             mesh_dir = capture_dir / 'tracked_mesh' / sequence
             mesh_dir.mkdir(parents=True, exist_ok=True)
-            mesh_vertices(seed=frame_index).tofile(mesh_dir / f'{frame_id}.bin')
+            if frame_id not in missing_meshes:
+                mesh_vertices(seed=frame_index).tofile(mesh_dir / f'{frame_id}.bin')
             np.savetxt(mesh_dir / f'{frame_id}_transform.txt', pose[:3])
             for camera_id, cam in cameras.items():
                 if (frame_id, camera_id) not in missing_images:

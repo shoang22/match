@@ -101,14 +101,15 @@ def registered_texel_frames(model):
 
 
 def registered_meshes_missing(capture):
-    """Why the capture has no registered meshes to score correspondence error against, or None if it has them."""
-    archive = getattr(capture, 'registered_mesh_archive', None)
-    if archive is None:
+    """Why the capture has no registered meshes to score correspondence error against, or None if it has them.
+
+    A capture type with registered meshes has a `missing_registered_meshes()` method (Ava-256, Multiface) that
+    checks its own files; any other type has none.
+    """
+    missing = getattr(capture, 'missing_registered_meshes', None)
+    if missing is None:
         return f'{type(capture).__name__} captures have no registered meshes'
-    if not archive.is_file():
-        return (f'no registered meshes on disk: {archive} is missing (scripts/data/download_ava256.py '
-                '--assets kinematic_tracking)')
-    return None
+    return missing()
 
 
 def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:

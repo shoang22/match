@@ -233,6 +233,21 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
     def get_vertex_groups(self):
         return ava256_dataset.AVA_VERTEX_GROUPS
 
+    # --- registered meshes (the sequence evaluation's correspondence error) ---
+
+    def tracked_mesh_path(self, frame_id: str) -> Path:
+        return self.dir / 'tracked_mesh' / self.get_sequenceid(frame_id) / f'{frame_id}.bin'
+
+    def missing_registered_meshes(self) -> Optional[str]:
+        """Why some frame of the frame list has no tracked mesh on disk (naming the first missing file), or None if
+        every frame has one. The sequence evaluation scores correspondence error only on captures that answer None.
+        """
+        missing = [path for path in map(self.tracked_mesh_path, self.frame_ids) if not path.is_file()]
+        if missing:
+            return (f'no registered meshes on disk: {missing[0]} is missing ({len(missing)} of {len(self.frame_ids)} '
+                    'frames; scripts/data/download_multiface.py --assets mesh)')
+        return None
+
     # --- per frame ---
 
     def load_headpose_and_verts(self, frame_id: str) -> Tuple[np.ndarray, np.ndarray]:
