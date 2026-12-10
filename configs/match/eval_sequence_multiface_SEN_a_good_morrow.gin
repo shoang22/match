@@ -16,7 +16,7 @@
 # Capture fps: not set here. The Multiface capture reports its frame IDs per second from frame_list.txt (frame IDs step by
 # 3 at 30 fps, so 90 per second), and the run stops if a configured CAPTURE_FPS disagrees.
 #
-# Output (OUT_DIR): as the included config's (grid.mp4 at 24 fps in real time, preview.mp4, metrics.json, plots).
+# Output (OUT_DIR): as the included config's (grid.mp4 at 30 fps in real time, preview.mp4, metrics.json, plots).
 
 include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
 NAME = 'eval_sequence-multiface-SEN_a_good_morrow'
@@ -32,6 +32,9 @@ FRAME_STRIDE = 1  # every frame: Multiface's frames are 1/30 s apart
 NFRAMES = -1
 CAPTURE_FPS = None  # read from the capture's frame list (90)
 PREVIEW_FPS = 10    # source frames per second in preview.mp4 (the source has 30 per second)
+# grid.mp4 plays in real time at the source's 30 fps, one source frame per video frame (at the included config's 24 fps
+# a 1/30 s source frame would be shorter than a video frame, and the run refuses that)
+eval_sequence.fps = 30
 
 # Held-out cameras (never inputs): the subset's 3 extra cameras of subject 8870559, with their exact [az, el] in degrees
 # from the subject's head (configs/data/multiface_subset.json). The subset downloads 15 cameras per subject, 12 of which
