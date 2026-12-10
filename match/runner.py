@@ -33,8 +33,23 @@ import collections
 import datetime
 from match.utils import file_util
 import sys
+import shutil
 from pyvirtualdisplay import Display
 from typing import List
+
+
+def start_virtual_display():
+    """A started virtual X display for headless rendering, or None where Xvfb is not installed (Hopper's GPU nodes).
+
+    Training renders nothing through X; pyrender uses EGL (PYOPENGL_PLATFORM=egl).
+    """
+    if shutil.which('Xvfb') is None:
+        log_console_util.getLogger(__name__).warning('Xvfb not found: training without a virtual X display')
+        return None
+    display = Display(extra_args=[':99', '-nolisten', 'unix'])  # WSLg mounts /tmp/.X11-unix read-only
+    display.start()
+    return display
+
 
 class MatchRunner:
     def __init__(self, options: Options):
@@ -70,8 +85,7 @@ class MatchRunner:
         self.vertex_mask = self.model.vertex_mask
 
         # starting virtual display for headless cpu-based rendering
-        self.display = Display(extra_args=[':99', '-nolisten', 'unix'])  # WSLg mounts /tmp/.X11-unix read-only
-        self.display.start()  # opening virtual display for headless cpu-based rendering
+        self.display = start_virtual_display()
 
         tf.config.set_visible_devices([], 'GPU')  # disabling GPU usage for tensorflow
         self.init_accelerator(self.exp_dir)
@@ -814,7 +828,8 @@ class MatchRunner:
             exit_code (int): the code to exit with (default: 0).
         """
         self.logger.info("Gracefully exiting the training job...\n")
-        self.display.stop()
+        if self.display is not None:
+            self.display.stop()
 
         if self.tracker is not None:
             self.tracker.finish()
