@@ -62,10 +62,10 @@ def test_the_fine_tune_weighs_geometry_and_image_losses_as_the_pretrained_model_
 def test_the_fine_tune_keeps_the_zoom_padding_and_the_pretrained_body_parts_out_of_the_image_losses():
   # train_temporal_match.gin turns the body-part loss masks off; the Multiface dataset labels the padding of its zoom
   # with a class that must stay in them, or the padding is supervised as black background
-  from match.data.multiface_dataset import PADDING_SEGMENTATION_CLASS
+  from match.data.multiface_dataset import NOLOSS_SEGMENTATION_CLASS
   opt, pretrained = parsed_options(CONFIG), parsed_options(PRETRAINED_CONFIG)
 
-  assert PADDING_SEGMENTATION_CLASS in opt.noloss_masks
+  assert NOLOSS_SEGMENTATION_CLASS in opt.noloss_masks
   assert opt.noloss_masks == pretrained.noloss_masks
   for dataset in [train_dataset(opt)] + [p['kwargs']['dataset_kwargs'] for p in opt.val_loader_params]:
     assert dataset['sapiens_segmentation_directory'] == 'data/sapiens_segmentations/multiface/sapiens_1b'

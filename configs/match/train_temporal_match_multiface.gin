@@ -43,8 +43,8 @@ MULTIFACE_UV_DIR = 'data/tempeh_predictions/multiface/subset_stride1/multiface'
 Options:
   # The pretrained model's body-part loss masks (config_0.gin), which train_temporal_match.gin turns off for lack of
   # stride-1 Ava-256 segmentations. Multiface has Sapiens segmentations at every frame (#70), and its dataset labels the
-  # padding of its zoom to Ava-256's focal length 'Torso' (multiface_dataset.PADDING_SEGMENTATION_CLASS): without 'Torso'
-  # here the padding would be trained as black background.
+  # padding of its zoom to Ava-256's focal length and the studio background inside the masks (#76) 'Torso'
+  # (multiface_dataset.NOLOSS_SEGMENTATION_CLASS): without 'Torso' here those pixels would be trained as background.
   noloss_masks = [
     "Left_Foot",
     "Left_Hand",
