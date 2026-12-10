@@ -126,14 +126,28 @@ def test_the_trajectory_smoothness_variant_is_the_fine_tune_plus_the_loss():
   assert opt.base_folder != base.base_folder
 
 
-def test_the_trajectory_smoothness_weight_is_rebalanced_for_30_fps_not_reused_from_ava256():
-  # Ava-256's weight was set on clips at 7.5 fps. A second difference of smooth motion scales with the square of the
-  # time between frames, so 4x the frame rate makes it 16x smaller and its square up to 256x smaller. The weight is
-  # raised within that range, and the colour term keeps its ratio to the position term.
-  ava, opt = parsed_options(AVA_TEMPORAL_LOSS_CONFIG), parsed_options(TEMPORAL_LOSS_CONFIG)
+# The pretrained model's unweighted trajectory terms per clip of 4 at initialization (training/temporal_xyz_loss in mm^2,
+# training/temporal_rgb_loss), as logged by the smoke runs: Ava-256 TCE049 at 7.5 fps and Multiface 002914589 at 30 fps.
+AVA_TERMS_AT_INIT = [(18.46, 0.0656), (10.27, 0.1010), (12.94, 0.1222), (30.15, 0.0723)]
+MULTIFACE_TERMS_AT_INIT = [(9.49, 0.0338), (6.15, 0.0428), (7.84, 0.0346), (9.17, 0.0403)]
 
-  assert 16 <= opt.temporal_loss_weight / ava.temporal_loss_weight <= 256
+
+def weighted_trajectory_loss(opt, xyz, rgb) -> float:
+  return opt.temporal_loss_weight * (xyz + opt.temporal_loss_rgb_weight * rgb)
+
+
+def test_the_trajectory_smoothness_weight_is_rebalanced_for_30_fps_not_reused_from_ava256():
+  # Ava-256's weight was set on clips at 7.5 fps, where the loss adds 0.08-0.15 per clip at initialization. On 30 fps
+  # Multiface clips the terms at initialization are about half as large, so Ava-256's weight would add less; the
+  # Multiface weight is set so that the loss adds the same at initialization. The colour term keeps its ratio to the
+  # position term.
+  ava, opt = parsed_options(AVA_TEMPORAL_LOSS_CONFIG), parsed_options(TEMPORAL_LOSS_CONFIG)
+  on_ava = [weighted_trajectory_loss(ava, *terms) for terms in AVA_TERMS_AT_INIT]
+
+  assert opt.temporal_loss_weight != ava.temporal_loss_weight
   assert opt.temporal_loss_rgb_weight == ava.temporal_loss_rgb_weight
+  for terms in MULTIFACE_TERMS_AT_INIT:
+    assert min(on_ava) <= weighted_trajectory_loss(opt, *terms) <= max(on_ava), terms
 
 
 def test_the_smoke_config_trains_a_few_steps_on_clips_of_4_of_one_multiface_subject():

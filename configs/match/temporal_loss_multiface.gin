@@ -1,23 +1,20 @@
 # The temporal trajectory loss (#38) for 30 fps Multiface clips (#72), included by the Multiface trajectory smoothness configs.
 # Not a training config on its own. The loss itself is described in configs/match/temporal_loss.gin.
 #
-# The weight is rebalanced for the frame rate at initialization, as #44 proposes for the colour term, so that the loss takes
-# about the share of the clip loss it takes on Ava-256: there, at 7.5 fps, the pretrained model's terms on TCE049 are 10-31 mm^2
-# and 0.05-0.12 per clip, and at weight 1e-3 (colour 1e-3 x 1000) the loss adds 0.08-0.15 to a clip loss of ~0.8.
+# The weight is rebalanced for the frame rate at initialization, as #44 proposes for the colour term, so that the loss adds what
+# it adds on Ava-256. There, at 7.5 fps and weight 1e-3 (colour 1e-3 x 1000), the pretrained model's terms on TCE049 are
+# 10-31 mm^2 and 0.07-0.12 per clip of 4, and the loss adds 0.08-0.14 per clip.
 #
-# A second difference of smooth motion scales with the square of the time between frames, so at 4x the frame rate it is 16x
-# smaller, and its square, which the loss averages, up to 256x smaller. Per-frame noise does not shrink with the frame rate,
-# so the real factor lies between, and was measured on clips of 4 (mean over vertices of the squared second difference, mm^2):
-#   - Multiface tracked meshes, 37 sentences of the subset's 11 subjects: median 3.9 at stride 4 (7.5 fps) against 0.095 at
-#     stride 1 (30 fps), a median ratio of 39 per sentence (7-77)
-#   - TEMPEH coarse vertices, the TEMPEH part of the trajectories the loss sees: 9.4 (median, 5.7-17.6 quartiles) on TCE049
-#     at 7.5 fps against 0.33-0.38 on 8 frames of Multiface 6795937 at 30 fps (placeholder masks), a ratio of about 27
-# The weight is 25x Ava-256's, below both measurements and above the second difference's 16x. The colour term keeps its ratio
-# to the position term (1000): its second differences come from the same consecutive images.
+# On Multiface at 30 fps the terms at initialization (smoke test, subject 002914589, clips of 4) are 6.1-9.5 mm^2 and
+# 0.034-0.043: about half Ava-256's, not the 16x (second difference) or up to 256x (its square) smaller that smooth motion
+# would give at 4x the frame rate. Motion accounts for little of either term at 30 fps: on Multiface's tracked meshes the same
+# position term is 0.095 mm^2 (median over 37 sentences, against 3.9 at 7.5 fps). The rest is per-frame jitter of the
+# predictions, which does not shrink with the frame rate.
 #
-# The smoke test logs the unweighted terms at initialization (training/temporal_xyz_loss, training/temporal_rgb_loss, logged
-# also with the loss off) on Multiface clips; at this weight they should add about 0.08-0.15 per clip, as on Ava-256.
+# At 2.5e-3 (2.5x Ava-256's weight, colour ratio kept at 1000) the loss adds 0.11-0.12 per clip at initialization, inside
+# Ava-256's range. That is about 6% of the Multiface clip loss (~1.8 with the geometry losses on), against 10-18% of Ava-256's
+# (~0.8 with them off). tests/test_multiface_training_configs.py checks the weight against these logged terms.
 
 Options:
-  temporal_loss_weight = 2.5e-2
+  temporal_loss_weight = 2.5e-3
   temporal_loss_rgb_weight = 1000.
