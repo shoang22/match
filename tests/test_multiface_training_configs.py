@@ -192,7 +192,12 @@ HOPPER_JOB = 'scripts/hopper/train_temporal_match_multiface.sbatch'
 
 # Short runs of the smoke config on one Hopper A100 80GB (79.2 GiB for tensors), #73: clip length -> peak allocated GiB
 # of a training step and of the validation pass on one clip, as torch.cuda.max_memory_allocated reports them.
-A100_80GB_PEAK_GIB = {8: (21.18, 17.62), 12: (26.97, 20.65), 16: (32.76, 26.65), 18: (35.66, 29.66), 20: (38.55, 32.66)}
+A100_80GB_PEAK_GIB = {
+    8: (21.18, 17.62), 12: (26.97, 20.65), 16: (32.76, 26.65), 18: (35.66, 29.66), 20: (38.55, 32.66),
+    24: (44.34, 38.67),
+}
+# Not in the table, because their validation peak was not measured: 32 trained at 56.01 GiB and 40 at 68.47 GiB, but the
+# jobs' 96 GB of host RAM ran out (DataLoader workers) before or during validation; 48 ran out of GPU memory.
 A100_80GB_GIB = 79.2
 HEADROOM_GIB = 8  # fragmentation, the allocator's reserve and longer clips' variation stay below this
 

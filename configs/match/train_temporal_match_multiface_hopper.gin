@@ -13,12 +13,17 @@
 #            16   32.8 GiB, 28 s                  26.7 GiB, 96 s
 #            18   35.7 GiB, 32 s                  29.7 GiB, 108 s
 #            20   38.6 GiB, 36 s                  32.7 GiB, 125 s
-# About 9.6 GiB plus 1.45 GiB and 1.8 s per frame. 20 is the longest length measured, with 40 GiB to spare; by that line
-# clips of about 40 frames would fit, but they were not measured (tests/test_multiface_training_configs.py keeps the
-# choice to measured lengths). Validation (max_val_steps = 10 clips) takes about 21 min per pass at 20.
+#            24   44.3 GiB, 42 s                  38.7 GiB, 151 s
+#            32   56.0 GiB, 58 s                  not measured: the job ran out of its 96 GB host RAM
+#            40   68.5 GiB, 73 s                  not measured: host RAM, after 3 steps
+#            48   out of GPU memory at the first step
+# About 9.6 GiB plus 1.45 GiB and 1.8 s per frame. 24 is the longest length with training and validation both measured;
+# it leaves 35 GiB free. 32 and 40 fit the GPU (40 with 10.7 GiB to spare) but need a remeasurement with more host RAM
+# (DataLoader workers hold whole clips) before the clip length can go up. Validation (max_val_steps = 10 clips) takes
+# about 25 min per pass at 24.
 # More GPUs add clips per step (BATCH_SIZE is clips per GPU), not frames per clip. Sequence inference windows must match
 # the training clip length (#65), so each window costs as much as a clip here.
 
 include 'configs/match/train_temporal_match_multiface.gin'
 NAME = 'temporal_match_multiface_hopper'
-CLIP_LENGTH = 20
+CLIP_LENGTH = 24
