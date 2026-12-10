@@ -184,3 +184,56 @@ def test_the_trajectory_smoothness_smoke_config_is_its_config_on_the_smoke_setup
             'mesh_vert_weight'):
     assert getattr(smoke, k) == getattr(base_smoke, k), k
   assert smoke.base_folder not in (opt.base_folder, base_smoke.base_folder)
+
+
+HOPPER_CONFIG = 'configs/match/train_temporal_match_multiface_hopper.gin'
+HOPPER_TEMPORAL_LOSS_CONFIG = 'configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin'
+HOPPER_JOB = 'scripts/hopper/train_temporal_match_multiface.sbatch'
+
+# Short runs of the smoke config on one Hopper A100 80GB (79.2 GiB for tensors), #73: clip length -> peak allocated GiB
+# of a training step and of the validation pass on one clip, as torch.cuda.max_memory_allocated reports them.
+A100_80GB_PEAK_GIB = {8: (21.18, 17.62), 12: (26.97, 20.65), 16: (32.76, 26.65), 18: (35.66, 29.66), 20: (38.55, 32.66)}
+A100_80GB_GIB = 79.2
+HEADROOM_GIB = 8  # fragmentation, the allocator's reserve and longer clips' variation stay below this
+
+
+def test_the_hopper_fine_tune_uses_the_longest_measured_clip_that_fits_one_a100_80gb_with_headroom():
+  opt = parsed_options(HOPPER_CONFIG)
+  fits = [length for length, (train, val) in A100_80GB_PEAK_GIB.items()
+          if max(train, val) <= A100_80GB_GIB - HEADROOM_GIB]
+
+  assert opt.clip_length == max(fits)
+  # validation scores clips at the training length, so its peak was measured at that length too
+  for dataset in [train_dataset(opt)] + [p['kwargs']['dataset_kwargs'] for p in opt.val_loader_params]:
+    assert (dataset['clip_length'], dataset['clip_stride']) == (opt.clip_length, 1)
+
+
+def test_the_hopper_fine_tune_is_the_fine_tune_with_longer_clips():
+  base, opt = parsed_options(CONFIG), parsed_options(HOPPER_CONFIG)
+
+  for k in ('temporal', 'temporal_freeze_spatial', 'temporal_spatial_lr', 'grad_checkpoint', 'optimizer',
+            'lr_scheduler', 'load_pretrained_model', 'load_pretrained_model_ckpt', 'num_input_views', 'num_render_views',
+            'geom_only_steps', 'mesh_vert_weight', 'xyz_weight', 'noloss_masks', 'temporal_loss_weight',
+            'max_val_steps'):
+    assert getattr(opt, k) == getattr(base, k), k
+  for split in ('only_subjects', 'exclude_subjects', 'training', 'root_path', 'uv_directory', 'mask_directory'):
+    assert train_dataset(opt).get(split) == train_dataset(base).get(split), split
+  assert opt.base_folder != base.base_folder
+
+
+def test_the_hopper_trajectory_smoothness_variant_is_the_hopper_fine_tune_plus_the_loss():
+  hopper, opt, loss = (
+      parsed_options(HOPPER_CONFIG), parsed_options(HOPPER_TEMPORAL_LOSS_CONFIG), parsed_options(TEMPORAL_LOSS_CONFIG))
+
+  assert (opt.temporal_loss_weight, opt.temporal_loss_rgb_weight) == (
+      loss.temporal_loss_weight, loss.temporal_loss_rgb_weight)
+  for k in ('clip_length', 'train_loader_params', 'val_loader_params', 'optimizer', 'noloss_masks'):
+    assert getattr(opt, k) == getattr(hopper, k), k
+  assert opt.base_folder not in (hopper.base_folder, loss.base_folder)
+
+
+def test_one_hopper_job_trains_the_hopper_fine_tune_on_the_card_its_clip_length_was_measured_on():
+  job = Path(HOPPER_JOB).read_text()
+
+  assert '#SBATCH --gres=gpu:A100.80gb:1' in job.splitlines()
+  assert HOPPER_CONFIG in job

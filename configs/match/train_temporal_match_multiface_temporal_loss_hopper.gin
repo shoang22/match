@@ -1,0 +1,8 @@
+# Temporal MATCH fine-tuned on Multiface on Hopper with the trajectory smoothness loss (#73): the Hopper fine-tune
+# (configs/match/train_temporal_match_multiface_hopper.gin, its measured clip length) plus the loss at its 30 fps weight
+# (configs/match/temporal_loss_multiface.gin). Only the loss and the output folder (NAME) differ. From the repo root on Hopper:
+#   sbatch scripts/hopper/train_temporal_match_multiface.sbatch configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin
+
+include 'configs/match/train_temporal_match_multiface_hopper.gin'
+include 'configs/match/temporal_loss_multiface.gin'
+NAME = 'temporal_match_multiface_temporal_loss_hopper'

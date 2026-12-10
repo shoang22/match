@@ -1,0 +1,24 @@
+# Temporal MATCH fine-tuned on Multiface on Hopper (#73): configs/match/train_temporal_match_multiface.gin with clips as
+# long as one A100 80GB allows, trajectory smoothness loss off. One job submission, from the repo root on Hopper:
+#   sbatch scripts/hopper/train_temporal_match_multiface.sbatch
+# The job links data/, assets/ and experiments/ from $SCRATCH/match into the checkout, so the data paths are the fine-tune
+# config's own (see the README, "Fine-tune on Hopper"). The trajectory smoothness variant:
+# configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin.
+#
+# Clip length, measured with short runs of the smoke config on one A100-SXM4-80GB (79.2 GiB for tensors), peak allocated
+# memory of a training step and of the validation pass on one clip:
+#   clip length   training step                 validation, 1 clip
+#             8   21.2 GiB, 14 s (step 1: 52 s)   17.6 GiB, 53 s
+#            12   27.0 GiB, 21 s                  20.7 GiB, 72 s
+#            16   32.8 GiB, 28 s                  26.7 GiB, 96 s
+#            18   35.7 GiB, 32 s                  29.7 GiB, 108 s
+#            20   38.6 GiB, 36 s                  32.7 GiB, 125 s
+# About 9.6 GiB plus 1.45 GiB and 1.8 s per frame. 20 is the longest length measured, with 40 GiB to spare; by that line
+# clips of about 40 frames would fit, but they were not measured (tests/test_multiface_training_configs.py keeps the
+# choice to measured lengths). Validation (max_val_steps = 10 clips) takes about 21 min per pass at 20.
+# More GPUs add clips per step (BATCH_SIZE is clips per GPU), not frames per clip. Sequence inference windows must match
+# the training clip length (#65), so each window costs as much as a clip here.
+
+include 'configs/match/train_temporal_match_multiface.gin'
+NAME = 'temporal_match_multiface_hopper'
+CLIP_LENGTH = 20

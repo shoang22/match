@@ -20,7 +20,8 @@ NAME = 'temporal_match_multiface'
 
 # Clips: CLIP_LENGTH consecutive frames at CLIP_STRIDE 1, i.e. 30 fps (Multiface frame IDs step by 3 on a 90 Hz clock), never
 # crossing a sequence. Train and validate at the same rate: the frame embeddings know slots, not time.
-# CLIP_LENGTH is a placeholder: 4 frames take 16.9 GiB on the 4090; the Hopper run sets it from a measured short run (#73).
+# CLIP_LENGTH 4 fits the RTX 4090 (14.7 GiB); configs/match/train_temporal_match_multiface_hopper.gin sets the length
+# measured on a Hopper A100 80GB (#73).
 CLIP_LENGTH = 4
 CLIP_STRIDE = 1
 

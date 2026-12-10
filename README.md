@@ -349,7 +349,7 @@ python -m pytest -q tests/test_multiface_topology.py
 ```
 
 ### Temporal fine-tune
-`configs/match/train_temporal_match_multiface.gin` fine-tunes temporal MATCH on Multiface only (#72). It is the [temporal clip-training config](#temporal-match-clip-training-smoke-test) with Multiface data: the pretrained uv_res_1024 weights at 860k, spatial weights and Sapiens frozen, clips at stride 1 (30 fps), and the geometry and image losses at the pretrained Ava-256 weights, since Multiface has registered meshes. It restores the pretrained model's body-part loss masks, which include `Torso`, the label of the padding the dataset adds when it zooms each camera to Ava-256's focal length. The clip length of 4 is a placeholder until a short run on Hopper measures what fits there.
+`configs/match/train_temporal_match_multiface.gin` fine-tunes temporal MATCH on Multiface only (#72). It is the [temporal clip-training config](#temporal-match-clip-training-smoke-test) with Multiface data: the pretrained uv_res_1024 weights at 860k, spatial weights and Sapiens frozen, clips at stride 1 (30 fps), and the geometry and image losses at the pretrained Ava-256 weights, since Multiface has registered meshes. It restores the pretrained model's body-part loss masks, which include `Torso`, the label of the padding the dataset adds when it zooms each camera to Ava-256's focal length. Its clip length of 4 fits the RTX 4090; the [Hopper config](#fine-tune-on-hopper) uses the clip length measured on an A100 80GB.
 - Training uses the 8 training subjects. The config lists the 3 held-out subjects in `HELDOUT_SUBJECTS` and excludes them, even if `assets/multiface/validation_ids.json` changes.
 - Validation runs on clips of the held-out subjects' validation sentence, at the training clip length and stride, so checkpoints are chosen on clips like the training ones. The evaluation sentence is left out. Validation computes a clip's losses one frame at a time, as training does with gradient checkpointing.
 - `configs/match/train_temporal_match_multiface_temporal_loss.gin` adds the [temporal trajectory loss](#temporal-trajectory-loss) for the 2x2 comparison (#42). Its weight, 2.5e-3, is 2.5x Ava-256's. At that weight the loss adds 0.11-0.12 per clip at initialization, as Ava-256's weight does on Ava-256 (0.08-0.14). At 30 fps, motion contributes little to the loss's terms; most of them is per-frame jitter, which does not shrink with the frame rate. So the terms are only about half Ava-256's, not 16x smaller. `configs/match/temporal_loss_multiface.gin` gives the measurements behind the weight.
@@ -366,6 +366,37 @@ PYOPENGL_PLATFORM=egl PYTHONPATH=$(pwd) PYTORCH_CUDA_ALLOC_CONF=expandable_segme
 Results go to `experiments/match/temporal_match_multiface_smoketest`. Delete that folder before rerunning, because a run resumes its own checkpoints. `configs/match/train_temporal_match_multiface_temporal_loss_smoketest.gin` is the same smoke test with the trajectory loss on. Both log the loss's unweighted terms, `training/temporal_xyz_loss` and `training/temporal_rgb_loss`.
 
 On the RTX 4090 under WSL2, a step on a clip of 4 frames x 12 views takes ~8.5 s (the first ~25 s) and peaks at 14.7 GiB allocated (16.3 GiB reserved), with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. The validation pass on one clip of 4 takes ~30 s, since it computes the clip's losses one frame at a time. The whole smoke test takes about 3 minutes, most of it loading the model.
+
+### Fine-tune on Hopper
+The fine-tune runs on GMU's Hopper cluster with one job submission (#73). `configs/match/train_temporal_match_multiface_hopper.gin` is the [temporal fine-tune](#temporal-fine-tune) with clips of 20 frames (0.67 s at 30 fps), the longest measured on one A100 80GB, with room to spare. `configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin` is the same with the trajectory loss on. `scripts/hopper/train_temporal_match_multiface.sbatch` trains either one on one A100 80GB, from the repo root:
+```bash
+sbatch scripts/hopper/train_temporal_match_multiface.sbatch            # trajectory loss off
+sbatch scripts/hopper/train_temporal_match_multiface.sbatch configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin
+# with the hopper skill: hop submit scripts/hopper/train_temporal_match_multiface.sbatch --tag multiface
+```
+Arguments after the config go to `scripts/match/train_match.py`, e.g. `--gin_bindings "NAME = '<run>'"`. The job links `data/`, `assets/` and `experiments/` from `$SCRATCH/match` into the checkout (from `$HOPPER_OUT` under `hop submit`), so the configs' paths resolve there and checkpoints go to `$SCRATCH/match/experiments/match/<NAME>`. `gpuq` ends a job after 5 days. Submitting again resumes the run from its latest checkpoint, saved every 2,000 steps.
+
+**Measured clip length.** `gpuq` has A100 80GB cards (`A100.80gb`, 4 per node on 10 nodes) and A100 40GB cards (`A100.40gb`, 8 per node on 2 nodes). Short runs of the smoke config on one A100 80GB (6 steps and one validation clip each) measured the peak allocated memory that training logs (`Resources/GPU/peak_allocated(GB)`):
+
+| clip length | training step | validation, 1 clip |
+|---|---|---|
+| 8 | 21.2 GiB, 14 s | 17.6 GiB, 53 s |
+| 12 | 27.0 GiB, 21 s | 20.7 GiB, 72 s |
+| 16 | 32.8 GiB, 28 s | 26.7 GiB, 96 s |
+| 18 | 35.7 GiB, 32 s | 29.7 GiB, 108 s |
+| 20 | 38.6 GiB, 36 s | 32.7 GiB, 125 s |
+
+Memory grows by about 1.45 GiB per frame on top of 9.6 GiB, far less than the 4.2 GiB per frame estimated from the 4090. 20 is the longest length measured, and it leaves 40 GiB free. By the same line, clips of about 40 frames would fit, but they have not been measured; `tests/test_multiface_training_configs.py` holds the table and accepts only measured lengths. Longer clips cost proportionally more: a step takes about 1.8 s per frame, a validation pass of 10 clips takes about 21 minutes at 20 frames, and each sequence-inference window must match the training clip length (#65). More GPUs add clips per step (`BATCH_SIZE` is clips per GPU), not frames per clip.
+
+**Environment.** The job activates the conda env `match` from `~/miniforge`. The env is the local `match` env packed with [conda-pack](https://conda.github.io/conda-pack/): its CUDA extensions (gsplat, dqtorch) are built for sm_80 and sm_90, so they run on the A100. On the first run, gsplat still compiles its CUDA extension (about 3 minutes) into `~/.cache/torch_extensions`; later runs reuse it. Unpack it with `mkdir -p ~/miniforge/envs/match && tar -xzf match-env.tar.gz -C ~/miniforge/envs/match && ~/miniforge/envs/match/bin/python ~/miniforge/envs/match/bin/conda-unpack` (about 40 minutes on `$HOME`). Training renders nothing through X, so it runs without its virtual X display where Xvfb is missing (Hopper's login nodes) or cannot start (a second job on the same GPU node asking for display `:99`). LPIPS loads torchvision's VGG16 weights from `~/.cache/torch/hub/checkpoints`. They were downloaded there on the login node, though the GPU nodes reached the internet in 2026-12.
+
+**Data** in `$SCRATCH/match`:
+- `data/multiface`: the [fine-tuning subset](#fine-tuning-subset), downloaded on Hopper itself. A CPU job array with one task per subject fetched all 244 GB in 15 minutes (compute nodes reach the release), and every task passed the script's per-frame check. Each task runs `scripts/data/download_multiface.py --subset <one-subject subset file> --dest $SCRATCH/match/data/multiface`.
+- `data/sapiens_masks/multiface`, `data/sapiens_segmentations/multiface` and `data/tempeh_predictions/multiface/subset_stride1/multiface`, and the assets training loads (the pretrained uv_res_1024 model, the Sapiens 1B encoder, `assets/ava256`, `assets/sapiens/segmentation_labels.json`, `assets/multiface/validation_ids.json`, and a few FLAME and NeRSemble files that importing MATCH reads), are uploaded from a local checkout:
+  ```bash
+  scripts/hopper/upload_multiface.sh <user>@hopper.orc.gmu.edu
+  ```
+  It uses an SSH connection that is already open (the hopper skill's `hop open`) and never logs in itself. Rerun it after regenerating masks, segmentations or TEMPEH predictions: it compares files by checksum and sends only the changed ones. It deletes nothing on Hopper.
 
 ## License
 MATCH is distributed under the MIT license. However, it builds on the third party software [GEM](https://github.com/Zielon/GEM/blob/main/LICENSE), [pyrender](https://github.com/mmatl/pyrender/blob/master/LICENSE), [sapiens](https://github.com/facebookresearch/sapiens/blob/main/LICENSE), and [TEMPEH](https://github.com/TimoBolkart/TEMPEH/blob/main/LICENSE) for which different licenses may apply. If you use their code, please make sure to obey the respective licenses. 
