@@ -31,7 +31,7 @@ its own samples from this dataset, which are already zoomed (configs/tempeh/save
 """
 import json
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -46,6 +46,10 @@ logger = logging.getLogger(__name__)
 asset_dir = 'assets'
 VALIDATION_IDS_PATH = f'{asset_dir}/multiface/validation_ids.json'
 NUM_TRACKED_VERTS = 7306
+# Multiface's cameras run at 30 fps (arXiv 2207.11243). Checked against the release's audio (#74): subject 8870559's
+# 50 sentence sequences have 29.8-30.0 frames per second of their audio track, and SEN_a_good_morrow_to_you_my_boy
+# has 123 frames in 4.100 s.
+CAMERA_FPS = 30
 # Ava-256's cameras: f = 1937 to 1954 px in MATCH's 786-row Ava images
 AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
 # The Sapiens class that labels the zoom's padding in `sg_parts`: one of the classes the training configs list in
@@ -89,19 +93,21 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
     Args (besides the base class's):
         mask_directory: root of the foreground masks, see the module docstring. Required.
         sapiens_segmentation_directory: root of the Sapiens part segmentations, same layout. Optional.
+        segment: if given, keep only the frames of this sequence (as Ava-256's `segment`), before frame_stride.
     """
 
     SCALE_FACTOR = np.array(1. / 1000, dtype=np.float32)
     SCENE_CENTER = np.array([0.0108, 0.0094, 1.0068], dtype=np.float32)
 
     def __init__(self, capture: MultifaceCapture, mask_directory: Optional[str] = None,
-                 sapiens_segmentation_directory: str = '', **kwargs):
+                 sapiens_segmentation_directory: str = '', segment: Optional[str] = None, **kwargs):
         if not mask_directory:
             raise ValueError('The Multiface dataset requires `mask_directory`: the release has no foreground masks '
                              '(see match/data/multiface_dataset.py for the layout).')
         self.mask_dir = Path(mask_directory) / capture.folder_name()
         self.segmentation_dir = (Path(sapiens_segmentation_directory) / capture.folder_name()
                                  if sapiens_segmentation_directory else None)
+        self.segment = segment  # set before super().__init__, which calls load_metadata
         self.original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
         with open(SEGMENTATION_LABELS_PATH, 'r') as f:
             self.segmentation_labels = json.load(f)
@@ -120,12 +126,19 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         downloaded = {p.name for p in (self.dir / 'images').iterdir() if p.is_dir()} \
             if (self.dir / 'images').is_dir() else set()
         rows = []
+        self.sequence_frame_ids = defaultdict(list)  # every listed frame of each downloaded sequence, before filters
         with open(self.dir / 'frame_list.txt', 'r') as f:
             for line in f:
                 if line.strip():
                     sequence, frame_id = line.split()
                     if sequence in downloaded:
                         rows.append((sequence, frame_id))
+                        self.sequence_frame_ids[sequence].append(frame_id)
+        if self.segment is not None:
+            if self.segment not in self.sequence_frame_ids:
+                raise ValueError(f"Segment '{self.segment}' has no images under {self.dir / 'images'}; downloaded "
+                                 f'sequences: {sorted(self.sequence_frame_ids)}')
+            rows = [r for r in rows if r[0] == self.segment]
         rows = rows[::self.frame_stride]
         rows = [r for r in rows if not any(r[0].startswith(s) for s in self.skip_sequences)]
         if self.nframes is not None and self.nframes > 0:
@@ -139,8 +152,10 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
             lines = [line.strip() for line in f if line.strip()]
         sequences = set(self.frame_sequence.values())
         cameras = {}
+        self.calibrated_camera_ids = set()
         for i in range(0, len(lines), 8):
             camera_id = lines[i]
+            self.calibrated_camera_ids.add(camera_id)
             K = np.array([[float(v) for v in lines[i + j].split()] for j in (1, 2, 3)])
             dist = np.array([float(v) for v in lines[i + 4].split()])
             extrin = np.array([[float(v) for v in lines[i + j].split()] for j in (5, 6, 7)])
@@ -230,8 +245,60 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
     def get_sequenceid(self, frame_id: str) -> str:
         return self.frame_sequence[frame_id]
 
+    @property
+    def frame_ids_per_second(self) -> int:
+        """How many frame IDs pass per second of capture: CAMERA_FPS times the step between consecutive frame IDs of
+        the used sequences in frame_list.txt (the step that most of a sequence's frames take, so a dropped frame
+        doesn't count). Raises if the used sequences step differently.
+
+        The v1 captures' sentence sequences step by 3, so 90 frame IDs pass per second, as on Ava-256's clock.
+        """
+        steps = {}
+        for sequence in set(self.frame_sequence.values()):
+            ids = [int(f) for f in self.sequence_frame_ids[sequence]]
+            gaps = Counter(b - a for a, b in zip(ids, ids[1:]))
+            if gaps:
+                steps[sequence] = gaps.most_common(1)[0][0]
+        if len(set(steps.values())) != 1:
+            raise ValueError(f'{self.dir}/frame_list.txt: the used sequences step their frame IDs differently '
+                             f'({steps}), so they have no one frame rate; evaluate one sequence at a time.')
+        return CAMERA_FPS * steps.popitem()[1]
+
     def get_vertex_groups(self):
         return ava256_dataset.AVA_VERTEX_GROUPS
+
+    def missing_camera_files(self, camera_id: str, frames: List[str]) -> List[base_dataset.MissingCameraFiles]:
+        """What the capture lacks of a camera for `frames`: its KRT entry, and its image and mask per frame, per
+        sequence. Empty if the camera is complete."""
+        camera_id = str(camera_id)
+        missing = []
+        if camera_id not in self.calibrated_camera_ids:
+            missing.append(base_dataset.MissingCameraFiles('calibration', str(self.dir / 'KRT'), list(frames)))
+        frames_by_sequence = defaultdict(list)
+        for frame_id in frames:
+            frames_by_sequence[self.get_sequenceid(frame_id)].append(frame_id)
+        for sequence, sequence_frames in frames_by_sequence.items():
+            for asset, folder in (('image', self.dir / 'images'), ('mask', self.mask_dir)):
+                camera_dir = folder / sequence / camera_id
+                absent = [f for f in sequence_frames if not (camera_dir / f'{f}.png').is_file()]
+                if absent:
+                    missing.append(base_dataset.MissingCameraFiles(asset, str(camera_dir), absent))
+        return missing
+
+    # --- registered meshes (the sequence evaluation's correspondence error) ---
+
+    def tracked_mesh_path(self, frame_id: str) -> Path:
+        return self.dir / 'tracked_mesh' / self.get_sequenceid(frame_id) / f'{frame_id}.bin'
+
+    def missing_registered_meshes(self) -> Optional[str]:
+        """Why some frame of the frame list has no tracked mesh on disk (naming the first missing file), or None if
+        every frame has one. The sequence evaluation scores correspondence error only on captures that answer None.
+        """
+        missing = [path for path in map(self.tracked_mesh_path, self.frame_ids) if not path.is_file()]
+        if missing:
+            return (f'no registered meshes on disk: {missing[0]} is missing ({len(missing)} of {len(self.frame_ids)} '
+                    'frames; scripts/data/download_multiface.py --assets mesh)')
+        return None
 
     # --- per frame ---
 
@@ -240,7 +307,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         mesh_dir = self.dir / 'tracked_mesh' / self.get_sequenceid(frame_id)
         headpose = np.eye(4, dtype=np.float32)
         headpose[:3] = np.loadtxt(mesh_dir / f'{frame_id}_transform.txt', dtype=np.float32)
-        verts_path = mesh_dir / f'{frame_id}.bin'
+        verts_path = self.tracked_mesh_path(frame_id)
         if not verts_path.exists() and not self.require_verts:
             verts = np.zeros((NUM_TRACKED_VERTS, 3), dtype=np.float32)
         else:
