@@ -565,8 +565,13 @@ class MatchRunner:
         per_vertex_eucldist = np.zeros((0, len(self.template_vertices)), dtype=np.float32)
         for val_batch in iter(val_loader):
             val_batch = general_util.batch_to_device(val_batch, accelerator.device)
+            # A batch of clips is scored as one: the model sees each clip whole, and the mesh metrics and
+            # visualizations take its frames as samples (B * T), in the order of forward_mesh's output.
+            val_frames = data_util.MatchBatch(val_batch)
+            if val_frames.is_clip:
+                val_frames, _ = val_frames.fold_clip()
             visualize = val_sample_counter < opt.n_vissamples
-            b, v, c, h, w = val_batch["image"].shape
+            b, v, c, h, w = val_frames["image"].shape
 
             val_outputs = self.model(
                 val_batch,
@@ -593,7 +598,7 @@ class MatchRunner:
                 val_batch, func_name="forward_mesh", dtype=self.weight_dtype
             )
 
-            verts_gt = val_batch["verts"]
+            verts_gt = val_frames["verts"]
 
             verts_pred_filtered = einops.rearrange(
                 einops.rearrange(verts_pred, "B V C -> V B C")[self.vertex_mask],
@@ -641,7 +646,7 @@ class MatchRunner:
                         verts_gt[i].cpu().numpy(),
                         self.template_faces,
                         einops.rearrange(
-                            val_batch["image"], "B V C H W -> B V H W C"
+                            val_frames["image"], "B V C H W -> B V H W C"
                         )
                         .cpu()
                         .numpy()[i, : opt.num_input_views],

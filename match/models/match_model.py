@@ -663,13 +663,19 @@ class MatchModel(nn.Module):
   ) -> Tensor:
     """Args:
 
-      data: A dictionary of data.
+      data: A dictionary of data: a batch of frames, or a batch of clips (image (B, T, V, 3, H, W)).
       dtype: The data type to use.
 
     Returns:
-      meshes as torch tensors with shape (B, Verts, 3)
+      meshes as torch tensors with shape (B, Verts, 3); for a batch of clips one mesh per frame, (B * T, Verts, 3),
+      frame t of clip b at b * T + t (as `MatchBatch.fold_clip` orders them).
     """
-    gaussian_parameters = self.forward_gaussians(data, dtype)
+    data = data_util.MatchBatch(data)
+    if data.is_clip:
+      frames, clip_len = data.fold_clip()
+      gaussian_parameters = self._forward_frame_gaussians(frames, dtype, clip_len)
+    else:
+      gaussian_parameters = self.forward_gaussians(data, dtype)
     verts = self.gaussians2mesh(gaussian_parameters)
     return verts
 
@@ -760,8 +766,9 @@ class MatchModel(nn.Module):
     training. Outputs with a batch axis (images, masked Gaussians) have one sample per frame (B * T).
 
     With gradient checkpointing, a clip's losses are computed frame by frame and checkpointed, so that the
-    backward pass holds one frame's rendering and LPIPS activations at a time. Every frame of the batch
-    shares the input views, render views and background colour either way.
+    backward pass holds one frame's rendering and LPIPS activations at a time. Without gradients (validation)
+    they are still computed frame by frame, unchecked. Every frame of the batch shares the input views, render
+    views and background colour either way.
     """
     data = data_util.MatchBatch(data)
     clip_len = 1
@@ -794,19 +801,22 @@ class MatchModel(nn.Module):
         lpips_loss=lpips_loss, step=step, dtype=dtype, bg_color=bg_color, render_img=render_img,
         render_uv=render_uv, render_gauss=render_gauss, log_all=log_all, force_white_bg=force_white_bg,
         return_masked_gaussians=return_masked_gaussians)
-    if clip_len == 1 or not (self.opt.grad_checkpoint and torch.is_grad_enabled()):
+    if clip_len == 1 or not self.opt.grad_checkpoint:
       outputs = self._losses_on_frames(data, gaussian_parameters, **loss_kwargs)
       # every term is a mean over the B * T frames, so T times it is the clips' mean of the per-frame sums
       outputs["loss"] = outputs["loss"] * clip_len
       return self._add_temporal_losses(outputs, temporal_outputs)
 
+    def frame_losses(*args, **kwargs):
+      if torch.is_grad_enabled():
+        return torch.utils.checkpoint.checkpoint(self._losses_on_frames, *args, use_reentrant=False, **kwargs)
+      return self._losses_on_frames(*args, **kwargs)
+
     n_frames = len(gaussian_parameters["xyz"])
     per_frame = [
-        torch.utils.checkpoint.checkpoint(
-            self._losses_on_frames,
+        frame_losses(
             data_util.MatchBatch({k: _sample_slice(v, i, n_frames) for k, v in data.items()}),
             {k: v[i:i + 1] for k, v in gaussian_parameters.items()},
-            use_reentrant=False,
             **loss_kwargs,
         )
         for i in range(n_frames)

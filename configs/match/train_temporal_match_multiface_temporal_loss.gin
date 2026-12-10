@@ -1,0 +1,11 @@
+# Temporal MATCH fine-tuned on Multiface with the trajectory smoothness loss (#72): the cell "temporal attention on, temporal
+# loss on" of the 2x2 comparison (#42) on 30 fps Multiface clips.
+# PYOPENGL_PLATFORM=egl PYTHONPATH=$(pwd) PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/train_match.py --gin_configs configs/match/train_temporal_match_multiface_temporal_loss.gin
+#
+# configs/match/train_temporal_match_multiface.gin (the loss off) plus the loss at its weight rebalanced for 30 fps
+# (configs/match/temporal_loss_multiface.gin). Only the loss and the output folder (NAME) differ. The smoke test:
+# configs/match/train_temporal_match_multiface_temporal_loss_smoketest.gin.
+
+include 'configs/match/train_temporal_match_multiface.gin'
+include 'configs/match/temporal_loss_multiface.gin'
+NAME = 'temporal_match_multiface_temporal_loss'
