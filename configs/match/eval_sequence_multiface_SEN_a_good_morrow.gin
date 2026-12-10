@@ -13,9 +13,12 @@
 #   1. The command on the first line. On the RTX 4090: 8 min in total (about 1.5 s per frame, then RAFT on the CPU and
 #      video encoding), nvidia-smi peak 17.7 GB of 24.5 GB with ~1.3 GB held by the display.
 #
-# Image quality: #70's masks include some dark studio background next to the hair and the neck (about a fifth of the mask
-# on camera 400016), which MATCH renders white, so masked PSNR here (about 10.7 dB) is far below TCE049's and is
-# dominated by the masks, not the prediction.
+# Image quality: #70's masks include some dark studio background next to the hair and the neck, which MATCH renders
+# white. The dataset takes the background patches out of the mask (#76, multiface_dataset.studio_background), which
+# raised masked PSNR / SSIM / LPIPS on the held-out cameras from 10.70 / 0.601 / 0.360 to 12.53 / 0.628 / 0.341. Most of
+# the error left is the prediction: MATCH renders the face's edge at the left image border faded, and the shoulders, the
+# chair headrest and flyaway hair are missing. Thin dark fringe along the hair outline (gaps narrower than 8 px at 2048
+# rows) stays in the mask.
 #
 # Capture fps: not set here. The Multiface capture reports its frame IDs per second from frame_list.txt (frame IDs step by
 # 3 at 30 fps, so 90 per second), and the run stops if a configured CAPTURE_FPS disagrees.
