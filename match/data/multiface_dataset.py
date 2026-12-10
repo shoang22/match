@@ -31,7 +31,7 @@ its own samples from this dataset, which are already zoomed (configs/tempeh/save
 """
 import json
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -46,6 +46,10 @@ logger = logging.getLogger(__name__)
 asset_dir = 'assets'
 VALIDATION_IDS_PATH = f'{asset_dir}/multiface/validation_ids.json'
 NUM_TRACKED_VERTS = 7306
+# Multiface's cameras run at 30 fps (arXiv 2207.11243). Checked against the release's audio (#74): subject 8870559's
+# 50 sentence sequences have 29.8-30.0 frames per second of their audio track, and SEN_a_good_morrow_to_you_my_boy
+# has 123 frames in 4.100 s.
+CAMERA_FPS = 30
 # Ava-256's cameras: f = 1937 to 1954 px in MATCH's 786-row Ava images
 AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
 # The Sapiens class that labels the zoom's padding in `sg_parts`: one of the classes the training configs list in
@@ -120,12 +124,14 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         downloaded = {p.name for p in (self.dir / 'images').iterdir() if p.is_dir()} \
             if (self.dir / 'images').is_dir() else set()
         rows = []
+        self.sequence_frame_ids = defaultdict(list)  # every listed frame of each downloaded sequence, before filters
         with open(self.dir / 'frame_list.txt', 'r') as f:
             for line in f:
                 if line.strip():
                     sequence, frame_id = line.split()
                     if sequence in downloaded:
                         rows.append((sequence, frame_id))
+                        self.sequence_frame_ids[sequence].append(frame_id)
         rows = rows[::self.frame_stride]
         rows = [r for r in rows if not any(r[0].startswith(s) for s in self.skip_sequences)]
         if self.nframes is not None and self.nframes > 0:
@@ -231,6 +237,25 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
 
     def get_sequenceid(self, frame_id: str) -> str:
         return self.frame_sequence[frame_id]
+
+    @property
+    def frame_ids_per_second(self) -> int:
+        """How many frame IDs pass per second of capture: CAMERA_FPS times the step between consecutive frame IDs of
+        the used sequences in frame_list.txt (the step that most of a sequence's frames take, so a dropped frame
+        doesn't count). Raises if the used sequences step differently.
+
+        The v1 captures' sentence sequences step by 3, so 90 frame IDs pass per second, as on Ava-256's clock.
+        """
+        steps = {}
+        for sequence in set(self.frame_sequence.values()):
+            ids = [int(f) for f in self.sequence_frame_ids[sequence]]
+            gaps = Counter(b - a for a, b in zip(ids, ids[1:]))
+            if gaps:
+                steps[sequence] = gaps.most_common(1)[0][0]
+        if len(set(steps.values())) != 1:
+            raise ValueError(f'{self.dir}/frame_list.txt: the used sequences step their frame IDs differently '
+                             f'({steps}), so they have no one frame rate; evaluate one sequence at a time.')
+        return CAMERA_FPS * steps.popitem()[1]
 
     def get_vertex_groups(self):
         return ava256_dataset.AVA_VERTEX_GROUPS

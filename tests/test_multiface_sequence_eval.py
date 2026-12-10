@@ -7,6 +7,7 @@ runner (~12 s). CPU; needs assets/.
 Run: CUDA_VISIBLE_DEVICES= conda run -n match python -m pytest -q tests/test_multiface_sequence_eval.py
 """
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,3 +87,35 @@ def test_a_heldout_camera_without_calibration_fails_naming_the_calibration(tmp_p
 
     with pytest.raises(HeldOutCameraError, match='camera 499999: calibration'):
         eval_sequence.check_heldout_cameras(capture, ['499999'], eval_sequence.frame_ids(capture))
+
+
+# --- capture fps (frame IDs per second) ---
+
+def test_the_eval_reads_a_multiface_captures_frame_ids_per_second_from_its_frame_list(tmp_path):
+    # The synthetic frame list steps by 3 within a sequence, as the release's does: 30 fps on a 90 Hz clock
+    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks'))
+
+    assert eval_sequence.resolve_capture_fps(capture, configured=None) == 90
+    assert eval_sequence.resolve_capture_fps(capture, configured=90) == 90
+
+
+def test_the_eval_refuses_a_configured_capture_fps_that_disagrees_with_the_multiface_frame_list(tmp_path):
+    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks'))
+
+    with pytest.raises(ValueError, match='capture_fps'):
+        eval_sequence.resolve_capture_fps(capture, configured=30)
+
+
+def test_the_eval_reads_frame_ids_per_second_at_any_frame_stride(tmp_path):
+    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks',
+                                                    sequences={'SEN_first_sentence': 6}), frame_stride=2)
+
+    assert eval_sequence.resolve_capture_fps(capture, configured=None) == 90
+
+
+def test_a_capture_type_that_does_not_know_its_frame_rate_needs_the_configured_value():
+    capture = SimpleNamespace(dir='captures/background 1')
+
+    assert eval_sequence.resolve_capture_fps(capture, configured=10) == 10
+    with pytest.raises(ValueError, match='capture_fps'):
+        eval_sequence.resolve_capture_fps(capture, configured=None)
