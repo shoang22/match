@@ -45,7 +45,7 @@ class TopHalfBackground:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self, images):
+    def __call__(self, images, zooms=None):
         self.calls += len(images)
         maps = []
         for img in images:
@@ -291,6 +291,58 @@ def test_class_maps_come_back_at_the_raw_image_size():
     assert class_map.shape == (h, w)
     assert np.all(class_map[:, : w // 2 - 3] == HAIR)
     assert np.all(class_map[:, w // 2 + 3:] == BACKGROUND)
+
+
+def test_a_zoomed_camera_is_segmented_in_ava_framing_and_its_labels_come_back_in_raw_framing():
+    # Multiface's long lenses frame the head 1.5x larger than Ava-256's; segmented that way, Sapiens labels
+    # patches of face as arms, legs and shoes. The image is zoomed out about the principal point as the dataset
+    # does, segmented, and the labels are mapped back onto the raw image.
+    import torch
+
+    model = RedIsHairModel()
+    segment = segment_multiface.AvaSegmenter(model, input_shape=(128, 96), device='cpu', dtype=torch.float32)
+    h, w = 160, 120
+    img = np.zeros((h, w, 3), dtype=np.uint8)
+    img[:] = (20, 20, 200)
+    img[50:110, 30:90] = (200, 20, 20)  # red square about the principal point -> Hair
+
+    (class_map,) = segment([img], zooms=[(0.5, 60.0, 80.0)])
+
+    (x,) = model.inputs
+    pixels = (x[0] * torch.tensor(segment.STD).view(3, 1, 1) + torch.tensor(segment.MEAN).view(3, 1, 1)).numpy()
+    # in the model's 128x96 input the image fills the middle half (rows 32-96, cols 24-72), padded with black
+    assert np.allclose(pixels[:, :28], 0, atol=1e-3) and np.allclose(pixels[:, :, :20], 0, atol=1e-3)
+    assert (pixels[:, 36:92, 28:68].max(axis=0) > 50).all()
+    assert class_map.shape == (h, w)
+    assert np.all(class_map[62:98, 42:78] == HAIR)
+    assert np.all(class_map[5:30, 5:115] == BACKGROUND)
+    assert np.all(class_map[130:155, 5:115] == BACKGROUND)
+
+
+def test_each_camera_is_zoomed_to_ava_256s_focal_length_about_its_principal_point(capture, tmp_path):
+    cameras = synth.SLOT_CAMERAS[:3]
+
+    class RecordsZooms(TopHalfBackground):
+        def __init__(self):
+            super().__init__()
+            self.zooms = []
+
+        def __call__(self, images, zooms=None):
+            self.zooms += zooms
+            return super().__call__(images)
+
+    segment = RecordsZooms()
+    generate(capture, tmp_path, {'6795937': {'sequences': ['SEN_second_sentence'], 'cameras': cameras}}, segment,
+             batch_size=1)
+
+    ava_focal_per_image_height = 1950 / 786  # Ava-256's cameras in MATCH's 786-row images
+    expected = []
+    for _ in capture.frames['SEN_second_sentence']:
+        for camera in cameras:
+            K = capture.cameras[camera].K
+            focal = (K[0, 0] + K[1, 1]) / 2
+            expected.append((ava_focal_per_image_height * synth.NATIVE_HEIGHT / focal, K[0, 2], K[1, 2]))
+    np.testing.assert_allclose(np.array(segment.zooms), np.array(expected), rtol=1e-6)
 
 
 def test_the_multiface_dataset_reads_the_masks_and_segmentations(capture, tmp_path):
