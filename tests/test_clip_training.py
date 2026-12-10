@@ -207,7 +207,60 @@ def test_per_frame_training_still_resumes_the_pretrained_run(tmp_path):
   assert runner.global_update_step == 860_000
 
 
-TRAIN_CONFIG = 'configs/match/train_temporal_match.gin'
+class SingleProcessAccelerator:
+  """Stands in for accelerate.Accelerator in MatchRunner.evaluate_on_valset, on one GPU process. As a non-main
+  process it skips the visualizations."""
+  is_main_process = False
+  device = torch.device('cuda')
+  mixed_precision = 'no'
+
+  def reduce(self, value, reduction='mean'):
+    return value
+
+  def wait_for_everyone(self):
+    pass
+
+
+def validation_runner(model, lpips_loss):
+  """A MatchRunner ready for evaluate_on_valset with `model`."""
+  import logging
+  from match.runner import MatchRunner
+  runner = MatchRunner.__new__(MatchRunner)
+  runner.opt, runner.model, runner.lpips_loss = model.opt, model, lpips_loss
+  runner.opt.max_val_steps, runner.opt.n_vissamples = 10, 1
+  runner.global_update_step = 0
+  runner.logger = logging.getLogger('test_clip_training')
+  runner.accelerator = SingleProcessAccelerator()
+  runner.template_vertices = model.template_vertices.cpu().numpy()
+  runner.template_faces = model.template_triangles.cpu().numpy().astype('int32')
+  runner.template_faceuvcoords = model.template_triangle_uvs.cpu().numpy()
+  runner.vertex_mask = model.vertex_mask
+  return runner
+
+
+@needs_cuda  # validation logs every loss, so it renders
+@pytest.mark.parametrize('grad_checkpoint', [False, True], ids=['all-frames-at-once', 'frame-by-frame'])
+@torch.no_grad()
+def test_validation_on_a_clip_scores_its_frames_as_per_frame_matchs_validation_scores_them(
+    tiny_frames, tmp_path, lpips_vgg, grad_checkpoint):
+  # validation at the training frame rate scores clips (#72); temporal MATCH starts as per-frame MATCH, so at
+  # initialization every per-frame metric of a clip equals per-frame MATCH's on the clip's frames. With gradient
+  # checkpointing a clip's losses are computed one frame at a time, also without gradients: rendering and LPIPS
+  # on every view of every frame at once would not fit at MATCH's size.
+  temporal = build(temporal=True, clip_length=3, grad_checkpoint=grad_checkpoint, **GEOMETRY_LOSSES).to('cuda')
+  per_frame = per_frame_twin(temporal)
+
+  lpips_loss = lpips_vgg.to('cuda')
+
+  on_clip = validation_runner(temporal, lpips_loss).evaluate_on_valset('val', [as_clip(tiny_frames)], tmp_path / 'clip')
+  on_frames = validation_runner(per_frame, lpips_loss).evaluate_on_valset(
+      'val', [as_batch(frame) for frame in tiny_frames], tmp_path / 'frames')
+
+  for k in ('mesh_mse', 'mesh_mae', 'p2p_loss', 'mesh_vert_loss', 'scale_loss', 'image_l1', 'lpips', 'psnr'):
+    torch.testing.assert_close(on_clip[f'validation_val/{k}'], on_frames[f'validation_val/{k}'], atol=1e-4, rtol=1e-4)
+
+
+TRAIN_CONFIG ='configs/match/train_temporal_match.gin'
 SMOKE_CONFIG = 'configs/match/train_temporal_match_smoketest.gin'
 
 
