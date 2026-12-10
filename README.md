@@ -326,14 +326,21 @@ The same command works on Hopper. Run it on the login node or in a CPU job, with
 
 ### Masks and segmentations
 The release has no foreground masks, so they come from Sapiens, together with the part segmentations that MATCH's `noloss_masks` read. `scripts/sapiens/segment_multiface.py` runs the Sapiens 1B Goliath segmentation checkpoint once per image of the subset, with the model, the 28 labels (`assets/sapiens/segmentation_labels.json`) and the preprocessing of Ava-256's segmentations: gamma 2.2 on the linear PNGs, a squash to 1024x768 (Multiface's images have Ava-256's aspect ratio), and the logits upsampled to the raw image size before the argmax. From each image's class map it writes two single-channel PNGs at the raw size, in the image tree's layout:
-- `data/multiface_preprocessed/sapiens_segmentations/sapiens_1b/<capture folder>/<sequence>/<camera>/<frame>.png`: the class index per pixel. Pass the root as the dataset's `sapiens_segmentation_directory`.
-- `data/multiface_preprocessed/masks_sapiens/<capture folder>/<sequence>/<camera>/<frame>.png`: 255 where the class is not `Background`, else 0. Pass the root as `mask_directory`.
+- `data/sapiens_segmentations/multiface/sapiens_1b/<capture folder>/<sequence>/<camera>/<frame>.png`: the class index per pixel. Pass the root as the dataset's `sapiens_segmentation_directory`.
+- `data/sapiens_masks/multiface/<capture folder>/<sequence>/<camera>/<frame>.png`: 255 where the class is not `Background`, else 0. Pass the root as `mask_directory` (and as TEMPEH's `mask_dir`).
 
 It needs the `sapiens_lite` environment and the checkpoint described under [Mask folder](#mask-folder). To run it on the whole subset:
 ```bash
 condor/run.py configs/sapiens/segment_multiface.gin   # or the command at the top of scripts/sapiens/segment_multiface.py
 ```
 It takes about 3 hours for the subset's 76k images on an RTX 4090. A subject is processed only once all its selected images are on disk, so subjects still downloading are skipped and reported. Images that already have both outputs are skipped, so the same command finishes the remaining subjects after the download, or resumes after an interruption. `--subjects` limits the run to some subjects. For each finished subject it writes two contact sheets of one frame across the subject's cameras, `contact_sheets/<capture folder>.png` under each output root: check the mask overlay for hair and the shoulders, and the part labels for hands and clothing.
+
+### TEMPEH coarse meshes
+`configs/tempeh/save_predictions_multiface.yml` runs the Ava-trained TEMPEH over every frame of every subset subject, training and held-out, at stride 1 (#71). It needs the Sapiens foreground masks under `mask_dir` (#70), because TEMPEH blacks out the background with them:
+```bash
+PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl python condor/run.py configs/tempeh/save_predictions_multiface.yml
+```
+It writes `verts.npy` and 12 UV maps per frame to `data/tempeh_predictions/multiface/subset_stride1/multiface/<subject>/<sequence>/<frame>/`, about 4.3 GB for the subset's 5,094 frames. Point the `multiface` dataset's `coarse_mesh_directory` and `uv_directory` there. TEMPEH sees each camera zoomed to Ava-256's focal length, as MATCH does, and renders the UV maps with those cameras, so the dataset reads them without zooming them again.
 
 The topology check (`tests/test_multiface_topology.py`) needs one subject's metadata and the tracked meshes of one sequence, about 40 MB:
 ```bash
