@@ -17,6 +17,7 @@ import eval_sequence_script  # noqa: E402
 import synthetic_multiface as synth  # noqa: E402
 import tiny_match  # noqa: E402
 from match.sequence_eval import metrics as seq_metrics  # noqa: E402
+from match.sequence_eval.frames import HeldOutCameraError  # noqa: E402
 
 eval_sequence = eval_sequence_script.load()
 
@@ -51,3 +52,37 @@ def test_a_multiface_capture_missing_a_tracked_mesh_gets_a_note_naming_the_missi
     (note,) = collector.finish().values()
     missing = tmp_path / 'multiface' / synthetic.folder / 'tracked_mesh/SEN_first_sentence/000105.bin'
     assert note.startswith('not computed: no registered meshes on disk') and str(missing) in note
+
+
+# --- held-out cameras ---
+
+HELDOUT = synth.EXTRA_CAMERAS  # the cameras the extra camera angles pick, as in the eval config
+
+
+def test_complete_heldout_cameras_of_a_multiface_capture_pass_the_check(tmp_path):
+    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks'))
+
+    eval_sequence.check_heldout_cameras(capture, HELDOUT, eval_sequence.frame_ids(capture))
+
+
+@pytest.mark.parametrize('missing, asset', [('missing_images', 'image'), ('missing_masks', 'mask')])
+def test_a_heldout_camera_missing_a_file_of_a_multiface_capture_fails_naming_camera_asset_and_frame(
+        tmp_path, missing, asset):
+    camera = HELDOUT[1]
+    synthetic = synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks', sequences={'SEN_first_sentence': 3},
+                                    **{missing: [('000105', camera)]})
+    capture = multiface_capture(synthetic)
+
+    with pytest.raises(HeldOutCameraError) as error:
+        eval_sequence.check_heldout_cameras(capture, HELDOUT, eval_sequence.frame_ids(capture))
+
+    (line,) = [line for line in str(error.value).splitlines() if camera in line]
+    assert asset in line and '000105' in line
+    assert not any(c in str(error.value) for c in HELDOUT if c != camera)
+
+
+def test_a_heldout_camera_without_calibration_fails_naming_the_calibration(tmp_path):
+    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks'))
+
+    with pytest.raises(HeldOutCameraError, match='camera 499999: calibration'):
+        eval_sequence.check_heldout_cameras(capture, ['499999'], eval_sequence.frame_ids(capture))

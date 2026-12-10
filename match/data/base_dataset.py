@@ -5,7 +5,7 @@ import bisect
 import io
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, TypeVar, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple, TypeVar, Union
 import einops
 import numpy as np
 import torch
@@ -34,6 +34,18 @@ from torchvision.transforms import InterpolationMode
 
 
 T = TypeVar("T")
+
+
+class MissingCameraFiles(NamedTuple):
+    """A camera's file that a capture lacks for some frames, as `missing_camera_files` reports it.
+
+    asset: 'calibration', 'image' or 'mask'. location: where it was looked for (a file or folder). frames: the
+    frames it is missing for (all of them for calibration).
+    """
+    asset: str
+    location: str
+    frames: List[str]
+
 
 class MugsyCapture:
     """Unique identifier for a Mugsy capture"""

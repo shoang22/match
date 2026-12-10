@@ -139,8 +139,10 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
             lines = [line.strip() for line in f if line.strip()]
         sequences = set(self.frame_sequence.values())
         cameras = {}
+        self.calibrated_camera_ids = set()
         for i in range(0, len(lines), 8):
             camera_id = lines[i]
+            self.calibrated_camera_ids.add(camera_id)
             K = np.array([[float(v) for v in lines[i + j].split()] for j in (1, 2, 3)])
             dist = np.array([float(v) for v in lines[i + 4].split()])
             extrin = np.array([[float(v) for v in lines[i + j].split()] for j in (5, 6, 7)])
@@ -232,6 +234,24 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
 
     def get_vertex_groups(self):
         return ava256_dataset.AVA_VERTEX_GROUPS
+
+    def missing_camera_files(self, camera_id: str, frames: List[str]) -> List[base_dataset.MissingCameraFiles]:
+        """What the capture lacks of a camera for `frames`: its KRT entry, and its image and mask per frame, per
+        sequence. Empty if the camera is complete."""
+        camera_id = str(camera_id)
+        missing = []
+        if camera_id not in self.calibrated_camera_ids:
+            missing.append(base_dataset.MissingCameraFiles('calibration', str(self.dir / 'KRT'), list(frames)))
+        frames_by_sequence = defaultdict(list)
+        for frame_id in frames:
+            frames_by_sequence[self.get_sequenceid(frame_id)].append(frame_id)
+        for sequence, sequence_frames in frames_by_sequence.items():
+            for asset, folder in (('image', self.dir / 'images'), ('mask', self.mask_dir)):
+                camera_dir = folder / sequence / camera_id
+                absent = [f for f in sequence_frames if not (camera_dir / f'{f}.png').is_file()]
+                if absent:
+                    missing.append(base_dataset.MissingCameraFiles(asset, str(camera_dir), absent))
+        return missing
 
     # --- registered meshes (the sequence evaluation's correspondence error) ---
 

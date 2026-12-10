@@ -368,7 +368,28 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
                 img = self.read_image(path)[..., :1]
             return img
 
-  
+    def missing_camera_files(self, camera_id: str, frames: List[str]) -> List[base_dataset.MissingCameraFiles]:
+        """What the capture lacks of a camera for `frames`: its calibration entry, and its image and foreground mask
+        per frame (members of the camera's zips). Empty if the camera is complete."""
+        camera_id = str(camera_id)
+        missing = []
+        with open(self.krt_file_path) as f:
+            if camera_id not in {str(c['cameraId']) for c in json.load(f)['KRT']}:
+                missing.append(base_dataset.MissingCameraFiles('calibration', str(self.krt_file_path), list(frames)))
+        for asset, zip_path, member in [
+                ('image', self.camera_zip_path(camera_id), lambda frame: f'cam{camera_id}/{int(frame):06d}.avif'),
+                ('mask', self.dir / 'foreground_masks' / f'cam{camera_id}.zip', lambda frame: f'{int(frame):06d}.avif')]:
+            try:
+                with ZipFile(zip_path) as z:
+                    members, location = set(z.namelist()), str(zip_path)
+            except (FileNotFoundError, BadZipFile) as e:
+                members, location = set(), f'{zip_path} (zip missing or unreadable: {e})'
+            absent = [frame for frame in frames if member(frame) not in members]
+            if absent:
+                missing.append(base_dataset.MissingCameraFiles(asset, location, absent))
+        return missing
+
+
     @staticmethod
     def validate_camera(base_dir: str, camera_id: str):
         paths = [Path(base_dir) / "image" / f"cam{camera_id}.zip", 
