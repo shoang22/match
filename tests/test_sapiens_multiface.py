@@ -195,8 +195,10 @@ def test_cli_segments_the_subset_with_a_checkpoint_including_a_last_batch_of_one
 def condor_command(config):
     """The shell command `condor/run.py <config>` runs."""
     import gin
-    from condor import gin_helpers  # noqa: F401  (registers join_strings)
     from condor.condor_parameters import CondorParameters
+    # Registers join_strings, as condor/gin_helpers.py does for condor/run.py. Only one of the two may be imported
+    # in a test session (gin rejects an ambiguous name), and other tests import this one.
+    from match.utils import gin_util  # noqa: F401
 
     gin.clear_config()
     try:
