@@ -22,7 +22,9 @@ Framing: most of Multiface's cameras have longer lenses than Ava-256's (f about 
 2.48), so at Ava's image size and head crop the head would be 1.5x larger and cut off. Each camera's images,
 masks, segmentations and UV maps are therefore zoomed about its principal point to Ava's focal length (in image
 heights), padding with zeros, and its K is scaled to match. The base class's resize and head crop then frame the
-head as in an Ava-256 crop.
+head as in an Ava-256 crop. In `sg_parts` the padding is labelled PADDING_SEGMENTATION_CLASS, a class in the
+training configs' `noloss_masks`, so the image losses ignore it (a config whose `noloss_masks` lacks that class
+would supervise the padding as black background).
 """
 import json
 import logging
@@ -43,6 +45,10 @@ VALIDATION_IDS_PATH = f'{asset_dir}/multiface/validation_ids.json'
 NUM_TRACKED_VERTS = 7306
 # Ava-256's cameras: f = 1937 to 1954 px in MATCH's 786-row Ava images
 AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
+# The Sapiens class that labels the zoom's padding in `sg_parts`: one of the classes the training configs list in
+# `noloss_masks` (the pretrained uv_res_1024 config, train_match.gin), so the image losses ignore the padding
+SEGMENTATION_LABELS_PATH = f'{asset_dir}/sapiens/segmentation_labels.json'
+PADDING_SEGMENTATION_CLASS = 'Torso'
 
 
 def load_validation_ids(path: str = VALIDATION_IDS_PATH) -> List[str]:
@@ -94,6 +100,8 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         self.segmentation_dir = (Path(sapiens_segmentation_directory) / capture.folder_name()
                                  if sapiens_segmentation_directory else None)
         self.original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
+        with open(SEGMENTATION_LABELS_PATH, 'r') as f:
+            self.segmentation_labels = json.load(f)
         super().__init__(capture=capture, **kwargs)
 
     # --- metadata ---
@@ -187,15 +195,16 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
             krt['intrin'] = K
             self.zoom[camera_id] = (zoom, K[0, 2], K[1, 2])
 
-    def _zoomed(self, img: np.ndarray, camera_id: str, interpolation) -> np.ndarray:
+    def _zoomed(self, img: np.ndarray, camera_id: str, interpolation, border_value: int = 0) -> np.ndarray:
         """`img` (HxWxC, at any resolution of the camera's full image) zoomed by the camera's zoom about its
-        principal point, padded with zeros."""
+        principal point, padded with `border_value`."""
         zoom, cx, cy = self.zoom[camera_id]
         H, W = img.shape[:2]
         # principal point in this image's pixels (pixel centers at +0.5), then the affine map on pixel indices
         cx, cy = cx * W / self.native_width, cy * H / self.native_height
         M = np.array([[zoom, 0, (1 - zoom) * (cx - 0.5)], [0, zoom, (1 - zoom) * (cy - 0.5)]], dtype=np.float64)
-        out = cv2.warpAffine(img, M, (W, H), flags=interpolation, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        out = cv2.warpAffine(img, M, (W, H), flags=interpolation, borderMode=cv2.BORDER_CONSTANT,
+                             borderValue=border_value)
         return out.reshape(img.shape)
 
     def get_krt_dict(self):
@@ -256,24 +265,32 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         img = np.clip(np.round(img * 255), 0, 255).astype(np.uint8)
         return self._zoomed(img, camera_id, cv2.INTER_LINEAR)
 
-    def _read_single_channel(self, path: Path, camera_id: str) -> np.ndarray:
+    def _read_single_channel(self, path: Path, camera_id: str, border_value: int = 0) -> np.ndarray:
         with Image.open(path) as img:
             if img.mode == 'P':
                 img = img.convert('L')
             arr = np.asarray(img)
         if arr.ndim == 3:
             arr = arr[..., 0]
-        return self._zoomed(np.ascontiguousarray(arr[..., None]), camera_id, cv2.INTER_NEAREST)
+        return self._zoomed(np.ascontiguousarray(arr[..., None]), camera_id, cv2.INTER_NEAREST, border_value)
 
     def load_fg_mask(self, frame_id: str, camera_id: str) -> np.ndarray:
         return self._read_single_channel(
             self.mask_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id)
 
     def load_sg(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
+        """Sapiens part labels, zoomed like the image, with the zoom's padding labelled PADDING_SEGMENTATION_CLASS so
+        the image losses ignore it. Without a segmentation directory: Background, with the padding labelled, unless
+        segmentations are required (then None, and the base class raises)."""
+        padding_label = self.segmentation_labels[PADDING_SEGMENTATION_CLASS]
         if self.segmentation_dir is None:
-            return None
+            if self.require_segmentation:
+                return None
+            background = np.zeros((self.native_height, self.native_width, 1), dtype=np.uint8)
+            return self._zoomed(background, camera_id, cv2.INTER_NEAREST, border_value=padding_label)
         return self._read_single_channel(
-            self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id)
+            self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png', camera_id,
+            border_value=padding_label)
 
     def load_uv(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
         """TEMPEH's UV map, expected in the camera's own (unzoomed) framing, zoomed like the image."""

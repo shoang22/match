@@ -165,6 +165,49 @@ def test_a_longer_lens_frames_the_head_like_the_others(tmp_path):
     assert (long_lens['mask'][0, 0].numpy()[rows, cols] > 0.5).all()
 
 
+# The segmentation classes the pretrained config (uv_res_1024/config_0.gin) and train_match.gin exclude from the
+# image losses (`noloss_masks`); the image losses read them from the sample's `sg_parts`
+NOLOSS_CLASSES = ['Left_Foot', 'Left_Hand', 'Left_Lower_Arm', 'Left_Lower_Leg', 'Left_Shoe', 'Left_Sock',
+                  'Left_Upper_Arm', 'Left_Upper_Leg', 'Lower_Clothing', 'Right_Foot', 'Right_Hand', 'Right_Lower_Arm',
+                  'Right_Lower_Leg', 'Right_Shoe', 'Right_Sock', 'Right_Upper_Arm', 'Right_Upper_Leg', 'Torso',
+                  'Upper_Clothing']
+
+
+def noloss_labels():
+    with open('assets/sapiens/segmentation_labels.json') as f:
+        labels = json.load(f)
+    return [labels[name] for name in NOLOSS_CLASSES]
+
+
+def padding_and_original_pixels(sample, view):
+    """Pixels of the zoom's padding (black in all channels) and pixels well inside the original image (the flat
+    image color in all channels, so no bilinear blend with the padding)."""
+    image = sample['image'][view].numpy()
+    padding = (image == 0).all(axis=0)
+    original = (np.abs(image - image[:, ~padding].max(axis=1)[:, None, None]) < 1e-6).all(axis=0)
+    assert padding.any() and original.any()
+    return padding, original
+
+
+@pytest.mark.parametrize('with_segmentations', [True, False])
+def test_the_zooms_padding_is_no_loss_and_the_original_image_keeps_its_segmentation(tmp_path, with_segmentations):
+    camera = synth.SLOT_CAMERAS[0]
+    seg_dir = tmp_path / 'segmentations' if with_segmentations else None
+    capture = synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks', focal_scale={camera: 1.5},
+                                  segmentation_dir=seg_dir)
+    extra = dict(sapiens_segmentation_directory=str(seg_dir), require_segmentation=True) if with_segmentations else {}
+    sample = build_dataset(capture, head_crop=False, **extra)[0]
+    assert sample['camera'][0] == int(camera)
+
+    sg = sample['sg_parts'][0, 0].numpy()
+    padding, original = padding_and_original_pixels(sample, 0)
+    assert np.isin(sg[padding], noloss_labels()).all()
+    if with_segmentations:
+        assert set(np.unique(sg[original])) == {0, synth.FACE_NECK_LABEL, synth.LEFT_HAND_LABEL}
+    else:
+        assert (sg[original] == 0).all()
+
+
 def test_images_get_ava_256s_colour_correction(tmp_path):
     color = (37, 142, 201)
     capture = synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks', color=color)

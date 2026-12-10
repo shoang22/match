@@ -140,8 +140,21 @@ def mask_image(camera, pose):
     return Image.fromarray(np.where(inside, 255, 0).astype(np.uint8))  # uint8 2-D: mode L
 
 
+# Sapiens (Goliath) labels written into the synthetic segmentations
+FACE_NECK_LABEL, LEFT_HAND_LABEL = 2, 5
+HAND_ROWS = slice(100, 110)  # a hand across the full image width, below the face
+
+
+def segmentation_image(camera, pose):
+    """Face_Neck where the foreground mask is, a Left_Hand stripe across rows HAND_ROWS, Background elsewhere."""
+    seg = np.where(np.asarray(mask_image(camera, pose)) > 0, FACE_NECK_LABEL, 0).astype(np.uint8)
+    seg[HAND_ROWS] = LEFT_HAND_LABEL
+    return Image.fromarray(seg)
+
+
 def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=None, missing_images=(),
-                  missing_masks=(), sequences_not_downloaded=(), color=IMAGE_COLOR, focal_scale=None):
+                  missing_masks=(), sequences_not_downloaded=(), color=IMAGE_COLOR, focal_scale=None,
+                  segmentation_dir=None):
     """Writes one subject's capture.
 
     Args:
@@ -152,6 +165,8 @@ def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=
             images, meshes or masks, as the release's frame list lists every sequence of a subject.
         color: RGB value of every image.
         focal_scale: camera id -> factor on its focal length, see `make_rig`.
+        segmentation_dir: if given, Sapiens-style part segmentations (`segmentation_image`) are written there, in
+            the masks' layout.
     """
     sequences = sequences if sequences is not None else {'SEN_first_sentence': 3, 'SEN_second_sentence': 2}
     folder = f'm--{date}--0000--{subject}--GHS'
@@ -192,6 +207,10 @@ def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=
                     camera_mask_dir = mask_root / sequence / camera_id
                     camera_mask_dir.mkdir(parents=True, exist_ok=True)
                     mask_image(cam, pose).save(camera_mask_dir / f'{frame_id}.png')
+                if segmentation_dir is not None:
+                    camera_seg_dir = Path(segmentation_dir) / folder / sequence / camera_id
+                    camera_seg_dir.mkdir(parents=True, exist_ok=True)
+                    segmentation_image(cam, pose).save(camera_seg_dir / f'{frame_id}.png')
         if downloaded:
             capture.frames[sequence] = frame_ids
         frame_number += 300  # a gap between sequences, as in the release
