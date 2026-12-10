@@ -69,6 +69,20 @@ def test_length_counts_the_frames_of_the_downloaded_sequences(tmp_path):
     assert {s['subject'] for s in samples} == {'6795937'}
 
 
+def test_a_segment_keeps_only_that_sequences_frames_before_the_frame_stride(tmp_path):
+    capture = synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks',
+                                  sequences={'SEN_first_sentence': 3, 'SEN_second_sentence': 5})
+    dataset = build_dataset(capture, segment='SEN_second_sentence', frame_stride=2)
+    samples = [dataset[i] for i in range(len(dataset))]
+    assert [(s['sequence'], s['frame']) for s in samples] == [
+        ('SEN_second_sentence', f) for f in capture.frames['SEN_second_sentence'][::2]]
+
+
+def test_a_segment_that_is_not_downloaded_raises_naming_it(capture):
+    with pytest.raises(ValueError, match='SEN_not_there'):
+        build_dataset(capture, segment='SEN_not_there')
+
+
 # --- the sample contract ---
 
 from test_calibrated_capture_dataset import SAMPLE_CONTRACT, sample_contract  # noqa: E402

@@ -93,19 +93,21 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
     Args (besides the base class's):
         mask_directory: root of the foreground masks, see the module docstring. Required.
         sapiens_segmentation_directory: root of the Sapiens part segmentations, same layout. Optional.
+        segment: if given, keep only the frames of this sequence (as Ava-256's `segment`), before frame_stride.
     """
 
     SCALE_FACTOR = np.array(1. / 1000, dtype=np.float32)
     SCENE_CENTER = np.array([0.0108, 0.0094, 1.0068], dtype=np.float32)
 
     def __init__(self, capture: MultifaceCapture, mask_directory: Optional[str] = None,
-                 sapiens_segmentation_directory: str = '', **kwargs):
+                 sapiens_segmentation_directory: str = '', segment: Optional[str] = None, **kwargs):
         if not mask_directory:
             raise ValueError('The Multiface dataset requires `mask_directory`: the release has no foreground masks '
                              '(see match/data/multiface_dataset.py for the layout).')
         self.mask_dir = Path(mask_directory) / capture.folder_name()
         self.segmentation_dir = (Path(sapiens_segmentation_directory) / capture.folder_name()
                                  if sapiens_segmentation_directory else None)
+        self.segment = segment  # set before super().__init__, which calls load_metadata
         self.original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
         with open(SEGMENTATION_LABELS_PATH, 'r') as f:
             self.segmentation_labels = json.load(f)
@@ -132,6 +134,11 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
                     if sequence in downloaded:
                         rows.append((sequence, frame_id))
                         self.sequence_frame_ids[sequence].append(frame_id)
+        if self.segment is not None:
+            if self.segment not in self.sequence_frame_ids:
+                raise ValueError(f"Segment '{self.segment}' has no images under {self.dir / 'images'}; downloaded "
+                                 f'sequences: {sorted(self.sequence_frame_ids)}')
+            rows = [r for r in rows if r[0] == self.segment]
         rows = rows[::self.frame_stride]
         rows = [r for r in rows if not any(r[0].startswith(s) for s in self.skip_sequences)]
         if self.nframes is not None and self.nframes > 0:
