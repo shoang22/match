@@ -223,6 +223,18 @@ def test_the_shipped_config_segments_the_whole_subset_in_the_sapiens_env_outside
     assert args.mask_dir != args.segmentation_dir
 
 
+def test_the_shipped_config_writes_the_masks_where_tempehs_multiface_config_reads_them():
+    import shlex
+    from omegaconf import OmegaConf
+
+    words = shlex.split(condor_command('configs/sapiens/segment_multiface.gin'))
+    args = segment_multiface.parse_args(words[words.index('scripts/sapiens/segment_multiface.py') + 1:])
+    tempeh = OmegaConf.load('configs/tempeh/save_predictions_multiface.yml')
+
+    assert args.mask_dir == Path(tempeh.mask_dir)
+    assert args.data_dir == Path(tempeh.data_dir)
+
+
 HAIR = 3
 
 

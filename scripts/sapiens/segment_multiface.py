@@ -21,8 +21,7 @@ Run it in the sapiens_lite conda env (scripts/sapiens/install_environment.sh) fr
 configs/sapiens/segment_multiface.gin:
 
   conda run --no-capture-output -n sapiens_lite python scripts/sapiens/segment_multiface.py \\
-      data/multiface data/multiface_preprocessed/masks_sapiens \\
-      data/multiface_preprocessed/sapiens_segmentations/sapiens_1b \\
+      data/multiface data/sapiens_masks/multiface data/sapiens_segmentations/multiface/sapiens_1b \\
       --subset configs/data/multiface_subset.json [--subjects 6795937 ...]
 """
 
