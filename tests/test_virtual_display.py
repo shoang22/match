@@ -24,3 +24,21 @@ def test_with_xvfb_a_virtual_display_is_started():
     assert display is not None and display.is_alive()
   finally:
     display.stop()
+
+
+def test_a_virtual_display_that_fails_to_start_is_skipped(monkeypatch):
+  # two jobs on one cluster node both asking for display :99: the second Xvfb exits at once
+  from match import runner
+  from pyvirtualdisplay.abstractdisplay import XStartError
+
+  class TakenDisplay:
+    def __init__(self, **kwargs):
+      pass
+
+    def start(self):
+      raise XStartError('Xvfb program closed')
+
+  monkeypatch.setattr(runner.shutil, 'which', lambda name: '/usr/bin/Xvfb')
+  monkeypatch.setattr(runner, 'Display', TakenDisplay)
+
+  assert runner.start_virtual_display() is None
