@@ -1,0 +1,23 @@
+# condor/run.py configs/data/download_multiface_subset.gin
+# Fetches the Multiface subset for the temporal fine-tune and its evaluation (#68): the subjects, sequences and cameras
+# listed in configs/data/multiface_subset.json, with metadata (KRT calibration, frame list), tracked meshes and head
+# poses, and images: 244 GB, about 7 hours at the 10 MB/s the release served in 2026-12. Reruns skip
+# archives already extracted; the run fails if any frame of a chosen sequence lacks a file. Add ' --dry-run' to the
+# command to list archives and sizes. On Hopper, set OUT_DIR under $SCRATCH (see scripts/data/download_multiface.py).
+
+NAME = "download_multiface_subset"
+OUT_DIR = 'data/multiface'
+
+cmd/join_strings.strings = [
+  'python scripts/data/download_multiface.py',
+  ' --dest "', %OUT_DIR, '"',
+  ' --subset configs/data/multiface_subset.json',
+]
+
+CondorParameters:
+  name = %NAME
+  batch_name = %NAME
+  base_dir = %OUT_DIR
+  cmd = @cmd/join_strings()
+  backup_root = None
+  backup_excludepatterns = ['third_party']
