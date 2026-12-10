@@ -337,6 +337,23 @@ condor/run.py configs/data/download_multiface_topology_check.gin
 python -m pytest -q tests/test_multiface_topology.py
 ```
 
+### Temporal fine-tune
+`configs/match/train_temporal_match_multiface.gin` fine-tunes temporal MATCH on Multiface only (#72). It is the [temporal clip-training config](#temporal-match-clip-training-smoke-test) with Multiface data: the pretrained uv_res_1024 weights at 860k, spatial weights and Sapiens frozen, clips at stride 1 (30 fps), and the geometry and image losses at the pretrained Ava-256 weights, since Multiface has registered meshes. It restores the pretrained model's body-part loss masks, which include `Torso`, the label of the padding the dataset adds when it zooms each camera to Ava-256's focal length. The clip length of 4 is a placeholder until a short run on Hopper measures what fits there.
+- Training uses the 8 training subjects. The config lists the 3 held-out subjects in `HELDOUT_SUBJECTS` and excludes them, even if `assets/multiface/validation_ids.json` changes.
+- Validation runs on clips of the held-out subjects' validation sentence, at the training clip length and stride, so checkpoints are chosen on clips like the training ones. The evaluation sentence is left out. Validation computes a clip's losses one frame at a time, as training does with gradient checkpointing.
+- `configs/match/train_temporal_match_multiface_temporal_loss.gin` adds the [temporal trajectory loss](#temporal-trajectory-loss) for the 2x2 comparison (#42). Its weight, 2.5e-2, is 25x Ava-256's, because second differences of motion are much smaller at 30 fps than at 7.5 fps. `configs/match/temporal_loss_multiface.gin` gives the measurements behind it.
+
+Inputs: the subset under `data/multiface`, the Sapiens masks and segmentations under `data/sapiens_masks/multiface` and `data/sapiens_segmentations/multiface/sapiens_1b` (#70), the TEMPEH predictions under `data/tempeh_predictions/multiface/subset_stride1/multiface` (#71), and `assets/multiface/validation_ids.json`.
+
+### Multiface smoke test
+`configs/match/train_temporal_match_multiface_smoketest.gin` runs 4 clip steps of the fine-tune on clips of 4, then one validation pass and one checkpoint, on one GPU. It trains and validates on the smoke subject `002914589` (`smoke_test_subject` in the subset file), so it needs only that subject's images, masks, segmentations and TEMPEH predictions. It checks that the pipeline runs before a Hopper submission. It is not a real training run.
+```bash
+PYOPENGL_PLATFORM=egl PYTHONPATH=$(pwd) PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+  torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/train_match.py \
+  --gin_configs configs/match/train_temporal_match_multiface_smoketest.gin
+```
+Results go to `experiments/match/temporal_match_multiface_smoketest`. Delete that folder before rerunning, because a run resumes its own checkpoints. `configs/match/train_temporal_match_multiface_temporal_loss_smoketest.gin` is the same smoke test with the trajectory loss on. Both log the loss's unweighted terms, `training/temporal_xyz_loss` and `training/temporal_rgb_loss`.
+
 ## License
 MATCH is distributed under the MIT license. However, it builds on the third party software [GEM](https://github.com/Zielon/GEM/blob/main/LICENSE), [pyrender](https://github.com/mmatl/pyrender/blob/master/LICENSE), [sapiens](https://github.com/facebookresearch/sapiens/blob/main/LICENSE), and [TEMPEH](https://github.com/TimoBolkart/TEMPEH/blob/main/LICENSE) for which different licenses may apply. If you use their code, please make sure to obey the respective licenses. 
 

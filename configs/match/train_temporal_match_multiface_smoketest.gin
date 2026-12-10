@@ -1,0 +1,94 @@
+# Single-GPU smoke test of the Multiface fine-tune (#72): a few clip steps, one validation pass on clips and one checkpoint.
+# PYOPENGL_PLATFORM=egl PYTHONPATH=$(pwd) PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/train_match.py --gin_configs configs/match/train_temporal_match_multiface_smoketest.gin
+#
+# It checks that the pipeline runs end to end on the local RTX 4090 before a Hopper submission; it is not a real training.
+# Delete the output folder before rerunning (a run resumes its own checkpoint).
+#
+# Everything but the data and the step counts is configs/match/train_temporal_match_multiface.gin (clips of 4 at 30 fps, 12
+# input and 12 render views, gradient checkpointing, spatial weights and Sapiens frozen, geometry losses on, the pretrained
+# body-part loss masks). It trains and validates on one training subject, `smoke_test_subject` of
+# configs/data/multiface_subset.json, so it needs only that subject's images, masks, segmentations and TEMPEH predictions.
+# Validating on it is acceptable only here; the fine-tune validates on the held-out subjects.
+
+include 'configs/match/train_temporal_match_multiface.gin'
+NAME = 'temporal_match_multiface_smoketest'
+NUM_WORKERS = 2
+SMOKE_SUBJECT = '002914589'
+
+Options:
+  max_train_steps = 4
+  save_freq = 4
+  eval_freq = 4
+  early_eval_freq = 4
+  max_val_steps = 1
+  n_vissamples = 1
+  log_freq = 1
+  lr_scheduler = {
+    'name': 'constant_warmup',
+    'num_warmup_steps': 2,
+    'total_steps': 4,
+  }
+
+  train_loader_params = {
+    'cls': 'multiface',
+    'kwargs': {
+      'dataloader_kwargs': {
+        'batch_size': %BATCH_SIZE,
+        'num_workers': %NUM_WORKERS,
+      },
+      'dataset_kwargs': {
+        'root_path': %MULTIFACE_ROOT,
+        'mask_directory': %MULTIFACE_MASK_DIR,
+        'sapiens_segmentation_directory': %MULTIFACE_SEGMENTATION_DIR,
+        'require_segmentation': True,
+        'uv_directory': %MULTIFACE_UV_DIR,
+        'coarse_mesh_directory': %MULTIFACE_UV_DIR,
+        'height': %AVA_HEIGHT,
+        'width': %AVA_WIDTH,
+        'camera_angles': %AVA_CAMERA_ANGLES,
+        'frame_stride': 1,
+        'clip_length': %CLIP_LENGTH,
+        'clip_stride': %CLIP_STRIDE,
+        'head_crop': %HEAD_CROP,
+        'head_crop_height': %HEAD_CROP_HEIGHT,
+        'head_crop_width': %HEAD_CROP_WIDTH,
+        'head_crop_offset_y': %HEAD_CROP_OFFSET_Y,
+        'training': True,
+        'only_subjects': [%SMOKE_SUBJECT],
+        'exclude_subjects': %HELDOUT_SUBJECTS,
+      }
+    }
+  }
+  val_loader_params = [
+    {
+      'name': 'multiface_smoke_val',
+      'cls': 'multiface',
+      'kwargs': {
+        'dataloader_kwargs': {
+          'batch_size': 1,
+          'num_workers': 2,
+        },
+        'dataset_kwargs': {
+          'root_path': %MULTIFACE_ROOT,
+          'mask_directory': %MULTIFACE_MASK_DIR,
+          'sapiens_segmentation_directory': %MULTIFACE_SEGMENTATION_DIR,
+          'require_segmentation': True,
+          'uv_directory': %MULTIFACE_UV_DIR,
+          'coarse_mesh_directory': %MULTIFACE_UV_DIR,
+          'height': %AVA_HEIGHT,
+          'width': %AVA_WIDTH,
+          'camera_angles': %AVA_CAMERA_ANGLES,
+          'frame_stride': 1,
+          'clip_length': %CLIP_LENGTH,
+          'clip_stride': %CLIP_STRIDE,
+          'head_crop': %HEAD_CROP,
+          'head_crop_height': %HEAD_CROP_HEIGHT,
+          'head_crop_width': %HEAD_CROP_WIDTH,
+          'head_crop_offset_y': %HEAD_CROP_OFFSET_Y,
+          'training': None,  # the smoke subject is a training subject; None disables the split for this smoke test only
+          'only_subjects': [%SMOKE_SUBJECT],
+          'deterministic_shuffle': True,
+        }
+      }
+    },
+  ]
