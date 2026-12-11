@@ -28,9 +28,11 @@ source "$HOME/miniforge/bin/activate" match || { echo "could not activate the ma
 set -eo pipefail
 
 root=${HOPPER_OUT:-${SCRATCH:-/scratch/$USER}/match}
+# `hop submit` runs every job of a commit in one worktree: a job that loses the race to link finds the link made (#83)
 for d in data assets experiments; do
   mkdir -p "$root/$d"
-  [ -e "$d" ] || ln -s "$root/$d" "$d"
+  [ -e "$d" ] || ln -s "$root/$d" "$d" 2>/dev/null || true
+  [ "$(readlink -f "$d")" = "$(readlink -f "$root/$d")" ] || { echo "$d is not a link to $root/$d" >&2; exit 1; }
 done
 # GPU nodes have no git: `hop submit` passes the commit it checked out as HOPPER_SHA.
 echo "commit ${HOPPER_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)} on $(hostname), data in $root"

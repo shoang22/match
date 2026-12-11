@@ -183,3 +183,16 @@ def test_the_check_job_still_checks_the_other_cells_when_one_fails(run_job, tmp_
 
   assert result.returncode != 0
   assert len(torchrun_calls(tmp_path)) == len(CELLS)
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_the_job_trains_when_another_job_links_data_at_the_same_moment(run_job, tmp_path):
+  # jobs of one commit share hop's worktree; one that loses the race finds the link made (#83, job 4357197_1)
+  executable(tmp_path / 'home/env/bin/ln',
+             '#!/bin/sh\n/bin/ln "$@" && echo "ln: failed to create symbolic link: File exists" >&2\nexit 1\n')
+
+  result, torchrun_args = run_job()
+
+  assert result.returncode == 0, result.stderr
+  assert torchrun_args is not None
+  assert (tmp_path / 'checkout/data').resolve() == tmp_path / 'scratch/data'
