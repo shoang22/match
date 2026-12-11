@@ -37,6 +37,13 @@ too. `remove_studio_background=False` reads the masks as they are on disk, as TE
 
 TEMPEH's UV maps (`uv_directory`, #71) are read as they are, not zoomed: TEMPEH renders them with the cameras of
 its own samples from this dataset, which are already zoomed (configs/tempeh/save_predictions_multiface.yml).
+
+UV maps in the zoom's padding (#80): TEMPEH's UV maps cover the head wherever the zoomed camera sees it, the padding
+included (about 10% of a held-out subject's UV map pixels lie there). MATCH matches texels to image patches through
+the UV maps, and the padding is outside the mask, so MATCH's white input background stands there: those texels would
+take white as their colour and the predicted head would fade wherever an input camera's image ends (the face's edge,
+the neck, the back of the head). The dataset therefore zeroes the UV maps where the camera has no image, which is how
+MATCH reads a view that doesn't see a texel. `drop_uv_in_padding=False` reads them as TEMPEH wrote them.
 """
 import json
 import logging
@@ -136,6 +143,8 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         segment: if given, keep only the frames of this sequence (as Ava-256's `segment`), before frame_stride.
         remove_studio_background: take the studio background inside the masks out of `mask` and out of the image
             losses (#76, see the module docstring). False reads the masks as they are on disk.
+        drop_uv_in_padding: zero TEMPEH's UV maps in the zoom's padding (#80, see the module docstring). False reads
+            them as TEMPEH wrote them.
     """
 
     SCALE_FACTOR = np.array(1. / 1000, dtype=np.float32)
@@ -143,7 +152,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
 
     def __init__(self, capture: MultifaceCapture, mask_directory: Optional[str] = None,
                  sapiens_segmentation_directory: str = '', segment: Optional[str] = None,
-                 remove_studio_background: bool = True, **kwargs):
+                 remove_studio_background: bool = True, drop_uv_in_padding: bool = True, **kwargs):
         if not mask_directory:
             raise ValueError('The Multiface dataset requires `mask_directory`: the release has no foreground masks '
                              '(see match/data/multiface_dataset.py for the layout).')
@@ -152,6 +161,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
                                  if sapiens_segmentation_directory else None)
         self.segment = segment  # set before super().__init__, which calls load_metadata
         self.remove_studio_background = remove_studio_background
+        self.drop_uv_in_padding = drop_uv_in_padding
         self._last_view = {}
         self.original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
         with open(SEGMENTATION_LABELS_PATH, 'r') as f:
@@ -433,6 +443,17 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         if background.shape != tuple(shape):
             background = cv2.resize(background.astype(np.uint8), shape[::-1], interpolation=cv2.INTER_NEAREST) > 0
         return background
+
+    def load_uv(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
+        """TEMPEH's UV map (rendered with the zoomed camera, so not zoomed here), zeroed in the zoom's padding unless
+        the dataset keeps it there (`drop_uv_in_padding`)."""
+        uv = super().load_uv(frame_id, camera_id)
+        if uv is None or not self.drop_uv_in_padding:
+            return uv
+        uv = np.array(uv)
+        in_image = self._zoomed(np.ones((*uv.shape[:2], 1), np.uint8), camera_id, cv2.INTER_NEAREST)[..., 0]
+        uv[in_image == 0] = 0
+        return uv
 
     def _zoomed_single_channel(self, arr: np.ndarray, camera_id: str, border_value: int = 0) -> np.ndarray:
         return self._zoomed(np.ascontiguousarray(arr[..., None]), camera_id, cv2.INTER_NEAREST, border_value)
