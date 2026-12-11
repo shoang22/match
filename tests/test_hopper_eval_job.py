@@ -1,0 +1,180 @@
+"""The Hopper sequence-evaluation jobs (#79), run with stand-ins for conda, the GPU, ffmpeg and torchrun.
+
+scripts/hopper/eval_sequence.sbatch runs eval_sequence from one config. The job files `hop submit` sends (it passes no
+arguments) run it for fixed configs: eval_multiface_baseline.sbatch (pretrained per-frame MATCH on the four Multiface
+eval sequences, one array task each) and eval_temporal_init_cost.sbatch (temporal MATCH at initialization at the
+Hopper clip length on 8870559, block and sliding).
+"""
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from test_hopper_job import ACTIVATE, executable
+from training_configs import parsed_options
+
+pytestmark = pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+
+REPO = Path(__file__).resolve().parents[1]
+HOPPER = REPO / 'scripts/hopper'
+JOB = HOPPER / 'eval_sequence.sbatch'
+BASELINE = HOPPER / 'eval_multiface_baseline.sbatch'
+COST = HOPPER / 'eval_temporal_init_cost.sbatch'
+HOPPER_TRAINING_CONFIG = 'configs/match/train_temporal_match_multiface_hopper.gin'
+EVAL_8870559 = 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
+# the four Multiface eval sequences (tests/test_multiface_sequence_eval.py checks what each evaluates)
+MULTIFACE_CONFIGS = sorted(str(p.relative_to(REPO))
+                           for p in (REPO / 'configs/match').glob('eval_sequence_multiface_*.gin'))
+
+
+@pytest.fixture
+def run_job(tmp_path):
+    """run(job, *args, **env) -> (result, [torchrun's arguments, one list per call], [its PYTORCH_CUDA_ALLOC_CONF])"""
+    home, checkout = tmp_path / 'home', tmp_path / 'checkout'
+    (home / 'miniforge/bin').mkdir(parents=True)
+    (home / 'miniforge/bin/activate').write_text(ACTIVATE)
+    executable(home / 'env/bin/torchrun',
+               '#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/torchrun_args"\necho "--" >> "$HOME/torchrun_args"\n'
+               'echo "${PYTORCH_CUDA_ALLOC_CONF:-unset}" >> "$HOME/alloc_conf"\n')
+    executable(home / 'env/bin/nvidia-smi', '#!/bin/sh\necho "NVIDIA A100-SXM4-80GB"\n')
+    executable(home / 'env/bin/ffmpeg', '#!/bin/sh\n')
+    (checkout / 'scripts').mkdir(parents=True)
+    (checkout / 'scripts/hopper').symlink_to(HOPPER)
+
+    def run(job, *args, **extra_env):
+        env = {'HOME': str(home), 'HOPPER_OUT': str(tmp_path / 'scratch'), 'PATH': '/usr/bin:/bin', **extra_env}
+        for record in ['torchrun_args', 'alloc_conf']:  # from an earlier run in the same test
+            (home / record).unlink(missing_ok=True)
+        result = subprocess.run(['bash', str(job), *args], cwd=checkout, env=env, capture_output=True, text=True)
+        calls, args_file = [], home / 'torchrun_args'
+        if args_file.exists():
+            call = []
+            for line in args_file.read_text().splitlines():
+                if line == '--':
+                    calls.append(call)
+                    call = []
+                else:
+                    call.append(line)
+        alloc = home / 'alloc_conf'
+        return result, calls, alloc.read_text().splitlines() if alloc.exists() else []
+
+    return run
+
+
+def gin_args(call):
+    """The --gin_configs and --gin_bindings values of one torchrun call."""
+    configs = [call[i + 1] for i, a in enumerate(call) if a == '--gin_configs']
+    bindings = [call[i + 1] for i, a in enumerate(call) if a == '--gin_bindings']
+    return configs, bindings
+
+
+def sbatch_option(job, name):
+    match = re.search(rf'^#SBATCH --{name}=(\S+)', job.read_text(), re.MULTILINE)
+    return match and match.group(1)
+
+
+def test_the_job_runs_eval_sequence_from_the_given_config_with_the_arguments_after_it(run_job):
+    result, (call,), _ = run_job(JOB, EVAL_8870559, '--gin_bindings', "OUT_DIR = 'out'")
+
+    assert result.returncode == 0, result.stderr
+    assert call[-5:] == ['scripts/match/eval_sequence.py', '--gin_configs', EVAL_8870559,
+                         '--gin_bindings', "OUT_DIR = 'out'"]
+
+
+def test_the_job_refuses_to_run_without_a_config(run_job):
+    result, calls, _ = run_job(JOB)
+
+    assert result.returncode != 0
+    assert calls == []
+    assert 'usage' in result.stderr
+
+
+def test_the_job_links_data_assets_and_experiments_from_scratch(run_job, tmp_path):
+    result, _, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    for d in ['data', 'assets', 'experiments']:
+        assert (tmp_path / 'checkout' / d).resolve() == tmp_path / 'scratch' / d
+
+
+def test_the_job_asks_for_one_80_gb_card(run_job):
+    assert sbatch_option(JOB, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
+
+
+def test_the_job_records_the_commit_hop_submitted(run_job):
+    result, _, _ = run_job(JOB, EVAL_8870559, HOPPER_SHA='d4071a1b3961')
+
+    assert result.returncode == 0, result.stderr
+    assert 'commit d4071a1b3961 on ' in result.stdout
+
+
+# --- the per-frame baseline on the four Multiface eval sequences ---
+
+def baseline_task(run_job, task):
+    result, (call,), alloc = run_job(BASELINE, SLURM_ARRAY_TASK_ID=str(task))
+    assert result.returncode == 0, result.stderr
+    (config,), bindings = gin_args(call)
+    return config, bindings, alloc
+
+
+def test_the_baseline_job_has_one_array_task_per_multiface_eval_sequence(run_job):
+    tasks = sbatch_option(BASELINE, 'array')
+    configs = [baseline_task(run_job, task)[0] for task in range(len(MULTIFACE_CONFIGS))]
+
+    assert tasks == f'0-{len(MULTIFACE_CONFIGS) - 1}'
+    assert sorted(configs) == sorted(MULTIFACE_CONFIGS)
+
+
+def test_the_baseline_job_writes_each_sequence_to_its_own_new_folder(run_job):
+    out_dirs = set()
+    for task in range(len(MULTIFACE_CONFIGS)):
+        _, bindings, _ = baseline_task(run_job, task)
+        (out_dir,) = [b for b in bindings if b.startswith('OUT_DIR = ')]
+        out_dirs.add(out_dir)
+
+    assert len(out_dirs) == len(MULTIFACE_CONFIGS)
+
+
+def test_the_baseline_job_runs_pretrained_per_frame_match_with_the_allocator_of_the_local_runs(run_job):
+    _, bindings, alloc = baseline_task(run_job, 0)
+
+    assert not any(b.startswith(('TEMPORAL', 'MODEL_PATH', 'CKPT')) for b in bindings)  # the configs' own
+    assert alloc == ['unset']
+
+
+def test_the_baseline_job_refuses_an_array_task_it_has_no_sequence_for(run_job):
+    result, calls, _ = run_job(BASELINE, SLURM_ARRAY_TASK_ID=str(len(MULTIFACE_CONFIGS)))
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+# --- the cost of evaluating a temporal checkpoint ---
+
+def cost_task(run_job, task):
+    result, (call,), alloc = run_job(COST, SLURM_ARRAY_TASK_ID=str(task))
+    assert result.returncode == 0, result.stderr
+    (config,), bindings = gin_args(call)
+    return config, bindings, alloc
+
+
+def test_the_cost_job_runs_temporal_match_at_the_hopper_clip_length_on_8870559_in_block_and_sliding_mode(run_job):
+    clip_length = parsed_options(HOPPER_TRAINING_CONFIG).clip_length
+    tasks = [cost_task(run_job, task) for task in (0, 1)]
+
+    assert sbatch_option(COST, 'array') == '0-1'
+    modes = set()
+    for config, bindings, _ in tasks:
+        assert config == EVAL_8870559
+        assert 'TEMPORAL = True' in bindings
+        assert f'Options.clip_length = {clip_length}' in bindings
+        (mode,) = [b for b in bindings if b.startswith('INFERENCE_MODE = ')]
+        modes.add(mode)
+    assert modes == {"INFERENCE_MODE = 'block'", "INFERENCE_MODE = 'sliding'"}
+    assert len({b for _, bindings, _ in tasks for b in bindings if b.startswith('OUT_DIR = ')}) == 2
+
+
+def test_the_cost_job_runs_on_one_80_gb_card():
+    assert sbatch_option(COST, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
