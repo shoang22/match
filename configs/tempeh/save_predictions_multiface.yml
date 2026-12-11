@@ -13,7 +13,9 @@
 #   MATCH's 786x512 full image, rendered with the same zoomed cameras. MATCH's `multiface` dataset reads them unzoomed.
 # - Masks: TEMPEH blacks out the background with the foreground masks, so the run needs #70's Sapiens masks under
 #   mask_dir, laid out as <mask_dir>/<capture folder>/<sequence>/<camera>/<frame>.png. Frame/camera pairs
-#   without a mask are skipped.
+#   without a mask are skipped. The masks are read as they are on disk (remove_studio_background: False): the stored
+#   predictions were made before MATCH's dataset took the studio background out of them (#76), so a rerun
+#   reproduces them.
 # Output: ${out_dir}/multiface/<subject>/<sequence>/<frame>/{verts.npy, uv_cam<ID>.png x 12, vis.jpg}, about
 # 0.85 MB per frame. Point MATCH's uv_directory and coarse_mesh_directory at ${out_dir}/multiface. Frames whose
 # outputs exist are skipped on rerun.
@@ -27,7 +29,7 @@ script: scripts/tempeh/save_predictions.py
 tempeh_config: assets/pretrained_models/tempeh/config.json
 arguments: "--config-filename ${tempeh_config} \
             --datasets \"[{'type': 'multiface', 'root_path': '${data_dir}', 'mask_directory': '${mask_dir}', \
-                           'exclude_subjects': ['5067077', '002539136'], \
+                           'exclude_subjects': ['5067077', '002539136'], 'remove_studio_background': False, \
                            'camera_angles': [[0,0], [0, -15], [20,0], [20, 36], [20, -15], [-20,0], [-20, 36], [-20, -15], [40,-5], [40, 25], [-40,-5], [-40, 25]], \
                            'height': 256, 'width': 167, 'frame_stride': 1}]\" \
             --outpath ${out_dir} \

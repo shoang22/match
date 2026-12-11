@@ -42,21 +42,25 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from capture_masks import SapiensSegmenter, _overlay, foreground_mask  # noqa: E402  (same folder; runs outside `match`)
+from capture_masks import SapiensSegmenter, foreground_mask, overlay  # noqa: E402  (same folder; runs outside `match`)
+
+
+def _load_ava_framing():
+    """match/data/ava_framing.py, loaded by path: importing it through `match` would load the whole package, which
+    the sapiens_lite env cannot."""
+    path = Path(__file__).resolve().parents[2] / 'match' / 'data' / 'ava_framing.py'
+    spec = importlib.util.spec_from_file_location('ava_framing', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ava_framing = _load_ava_framing()
 
 # Ava-256's segmentation preprocessing (third_party/sapiens/lite/demo/zip_image_dataset.py, gamma_correction_cv):
 # a gamma of 2.2 on the linear images, through a lookup table that truncates to uint8
 GAMMA = 2.2
 GAMMA_LUT = (((np.arange(256) / 255.0) ** (1.0 / GAMMA)) * 255).astype(np.uint8)
-
-
-# Ava-256's cameras: f = 1937 to 1954 px in MATCH's 786-row Ava images (as match/data/multiface_dataset.py)
-AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
-
-
-def _zoom_matrix(zoom, cx, cy):
-    """The dataset's zoom about the principal point (cx, cy), as an affine map on pixel indices."""
-    return np.array([[zoom, 0, (1 - zoom) * (cx - 0.5)], [0, zoom, (1 - zoom) * (cy - 0.5)]], dtype=np.float64)
 
 
 class AvaSegmenter(SapiensSegmenter):
@@ -85,7 +89,7 @@ class AvaSegmenter(SapiensSegmenter):
         for img, zoom in zip(images, zooms):
             h, w = img.shape[:2]
             if zoom[0] != 1.0:
-                img = cv2.warpAffine(img, _zoom_matrix(*zoom), (w, h), flags=cv2.INTER_LINEAR,
+                img = cv2.warpAffine(img, ava_framing.zoom_matrix(*zoom), (w, h), flags=cv2.INTER_LINEAR,
                                      borderMode=cv2.BORDER_CONSTANT, borderValue=0)
             inputs.append(self._normalize(cv2.resize(GAMMA_LUT[img], (in_w, in_h), interpolation=cv2.INTER_LINEAR)))
         batch = torch.stack(inputs)
@@ -98,7 +102,7 @@ class AvaSegmenter(SapiensSegmenter):
                 h, w = img.shape[:2]
                 # each raw pixel's centre in the zoomed image, normalized for grid_sample (align_corners=False,
                 # which samples the logits as a bilinear upsampling to the zoomed image's size would)
-                M = torch.tensor(_zoom_matrix(*zoom), dtype=torch.float32, device=img_logits.device)
+                M = torch.tensor(ava_framing.zoom_matrix(*zoom), dtype=torch.float32, device=img_logits.device)
                 v, u = torch.meshgrid(torch.arange(h, device=M.device, dtype=torch.float32),
                                       torch.arange(w, device=M.device, dtype=torch.float32), indexing='ij')
                 x = M[0, 0] * u + M[0, 2]
@@ -141,12 +145,6 @@ def _intrinsics(capture_dir):
             for i in range(0, len(lines), 8)}
 
 
-def ava_zoom(K, image_height):
-    """(zoom, cx, cy) that gives a camera Ava-256's focal length in image heights, about its principal point: the
-    zoom the `multiface` dataset applies to its images."""
-    return AVA_FOCAL_PER_IMAGE_HEIGHT * image_height / ((K[0, 0] + K[1, 1]) / 2), K[0, 2], K[1, 2]
-
-
 def _subject_images(capture_dir, sequences, cameras):
     """(sequence, camera, frame) of every image the subset selects, in frame_list.txt's order."""
     wanted = set(sequences)
@@ -167,7 +165,7 @@ def _goliath_palette():
 
 
 def _mask_tile(rgb, class_map):
-    return _overlay(rgb, foreground_mask(class_map))
+    return overlay(rgb, foreground_mask(class_map))
 
 
 def _segmentation_tile(rgb, class_map):
@@ -264,7 +262,7 @@ def generate(data_dir, mask_dir, segmentation_dir, segment, subset_path, subject
             for i, batch in enumerate(batches):
                 images = [r.result() for r in reads]
                 reads = read(batches[i + 1]) if i + 1 < len(batches) else []
-                zooms = [ava_zoom(intrinsics[cam], img.shape[0]) for (_, cam, _), img in zip(batch, images)]
+                zooms = [ava_framing.ava_zoom(intrinsics[cam], img.shape[0]) for (_, cam, _), img in zip(batch, images)]
                 writes += [pool.submit(write, item, m) for item, m in zip(batch, segment(images, zooms=zooms))]
                 result.segmented += len(batch)
                 if (i + 1) % 50 == 0 or i + 1 == len(batches):

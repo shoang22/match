@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from fake_sapiens_checkpoint import HAIR, export_fake_checkpoint
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "sapiens" / "capture_masks.py"
 
 
@@ -27,7 +29,7 @@ def _load_script():
 capture_masks = _load_script()
 
 # Goliath class indices as Sapiens' segmentation head emits them (28 classes).
-BACKGROUND, APPAREL, FACE_NECK, HAIR, TONGUE = 0, 1, 3, 4, 27
+BACKGROUND, APPAREL, FACE_NECK, TONGUE = 0, 1, 3, 27
 
 
 def _make_capture(root, frames, cams, size=(40, 30)):
@@ -196,33 +198,13 @@ def test_sapiens_segmenter_letterboxes_instead_of_squashing():
     assert np.all(class_map[18:] == BACKGROUND)
 
 
-def _export_fake_checkpoint(path):
-    """A torch.export'ed module with Sapiens' segmentation I/O, saved like the .pt2.
-
-    Like the real sapiens_1b seg .pt2, it declares a dynamic batch dimension (2..32).
-    """
-    import torch
-
-    class RedIsHair(torch.nn.Module):
-        def forward(self, x):
-            red = torch.nn.functional.avg_pool2d(x[:, :1], 4)
-            others = torch.zeros_like(red).expand(-1, 27, -1, -1)
-            # Channel order: Background, Apparel, Face_Neck, ... ; put "red" at Hair.
-            return torch.cat([others[:, :HAIR], red, others[:, HAIR:]], dim=1)
-
-    example = (torch.zeros(2, 3, 64, 48),)
-    batch = {0: torch.export.Dim("batch", min=2, max=32)}
-    exported = torch.export.export(RedIsHair(), example, dynamic_shapes=(batch,))
-    torch.export.save(exported, str(path))
-
-
 def test_cli_writes_masks_and_contact_sheet_for_capture_with_space_in_name(tmp_path):
     capture = _make_capture(tmp_path, frames=[0, 1], cams=[0, 1, 2], size=(40, 30))
     red = np.zeros((30, 40, 3), dtype=np.uint8)
     red[:, :20] = (230, 20, 20)
     Image.fromarray(red).save(capture / "images" / "frame000001_cam001.png")
     checkpoint = tmp_path / "fake seg.pt2"
-    _export_fake_checkpoint(checkpoint)
+    export_fake_checkpoint(checkpoint)
     out = tmp_path / "sapiens masks"
 
     subprocess.run(

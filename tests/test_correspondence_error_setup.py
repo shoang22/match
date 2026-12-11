@@ -15,6 +15,7 @@ from match.sequence_eval import metrics as seq_metrics
 from match.sequence_eval.context import FrameContext, SequencePlan
 from tce049 import ASSETS, AVA_ROOT, DECODER_DIR, SEGMENT
 import eval_sequence_script
+import synthetic_capture
 
 if not (ASSETS / 'ava256').is_dir():
     pytest.skip('assets/ not on disk', allow_module_level=True)
@@ -73,11 +74,17 @@ def test_an_ava_capture_with_its_registered_mesh_archive_is_scored_per_face_area
     assert torch.equal(collector.areas[0].texels, model.texels_in_vertex_group('fitting_region_skin'))
 
 
-def test_a_capture_of_a_dataset_without_registered_meshes_gets_a_note():
-    collector = eval_sequence.correspondence_collector(SimpleNamespace(dir='captures/background 1'), model=None)
+def test_a_capture_of_a_dataset_without_registered_meshes_gets_a_note(tmp_path):
+    synthetic = synthetic_capture.write_capture(tmp_path / 'capture', tmp_path / 'masks', nframes=1)
+    capture = eval_sequence.single_capture(eval_sequence.data.get_dataset_cls('calibrated')(
+        root_path=str(synthetic.root), mask_directory=str(synthetic.mask_dir), height=128, width=83,
+        camera_angles=synthetic_capture.AVA_CAMERA_ANGLES, training=None, require_verts=False,
+        require_segmentation=False))
 
-    assert collector.finish() == {'correspondence_error': 'not computed: SimpleNamespace captures have no '
-                                                          'registered meshes'}
+    collector = eval_sequence.correspondence_collector(capture, model=None)
+
+    assert collector.finish() == {'correspondence_error': 'not computed: CalibratedSingleCaptureDataset captures have '
+                                                          'no registered meshes'}
 
 
 def frame_with_registered_mesh(model, verts):

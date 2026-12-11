@@ -100,23 +100,11 @@ def registered_texel_frames(model):
     return frames
 
 
-def registered_meshes_missing(capture):
-    """Why the capture has no registered meshes to score correspondence error against, or None if it has them.
-
-    A capture type with registered meshes has a `missing_registered_meshes()` method (Ava-256, Multiface) that
-    checks its own files; any other type has none.
-    """
-    missing = getattr(capture, 'missing_registered_meshes', None)
-    if missing is None:
-        return f'{type(capture).__name__} captures have no registered meshes'
-    return missing()
-
-
 def resolve_capture_fps(capture, configured=None) -> int:
     """The capture's frame IDs per second: read from the capture where its type knows it (`frame_ids_per_second`,
     Multiface), else the configured value. Raises if the configured value disagrees with the capture's, or if
     neither is there."""
-    measured = capture.frame_ids_per_second if 'frame_ids_per_second' in dir(capture) else None
+    measured = capture.frame_ids_per_second
     if measured is None:
         if configured is None:
             raise ValueError(f'{type(capture).__name__} captures do not record their frame rate: set '
@@ -130,7 +118,7 @@ def resolve_capture_fps(capture, configured=None) -> int:
 
 def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
     """Correspondence error per face area if the capture has registered meshes on disk, else a note saying why not."""
-    missing = registered_meshes_missing(capture)
+    missing = capture.missing_registered_meshes()
     if missing:
         return seq_metrics.CorrespondenceErrorNotComputed(missing)
     return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model),
