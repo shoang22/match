@@ -177,7 +177,7 @@ HELDOUT_CONFIGS = {
     'configs/match/eval_sequence_multiface_5372021_SEN_a_good_morrow.gin': '5372021',
     'configs/match/eval_sequence_multiface_002645310_SEN_a_good_morrow.gin': '002645310',
 }
-TRAINING_CONFIG = 'configs/match/eval_sequence_multiface_002914589_SEN_however_a_boys_lively_eyes_might_rove.gin'
+TRAINING_CONFIG = 'configs/match/eval_sequence_multiface_002914589_SEN_boy_youre_stirrin_early.gin'
 MULTIFACE_CONFIGS = {**HELDOUT_CONFIGS, TRAINING_CONFIG: '002914589'}
 
 

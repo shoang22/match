@@ -20,6 +20,9 @@
 # chair headrest and flyaway hair are missing. Thin dark fringe along the hair outline (gaps narrower than 8 px at 2048
 # rows) stays in the mask.
 #
+# Blank frames: the release's images of input cameras 400049 and 400069 are all black at the last 3 frames (050148,
+# 050151, 050154), so those frames' predictions see 10 of the 12 inputs. The held-out cameras have no blank frame.
+#
 # Capture fps: not set here. The Multiface capture reports its frame IDs per second from frame_list.txt (frame IDs step by
 # 3 at 30 fps, so 90 per second), and the run stops if a configured CAPTURE_FPS disagrees.
 #

@@ -7,7 +7,7 @@
 #   task 0  held-out 8870559, SEN_a_good_morrow_to_you_my_boy (123 frames)
 #   task 1  held-out 5372021, SEN_a_good_morrow_to_you_my_boy (138 frames)
 #   task 2  held-out 002645310, SEN_a_good_morrow_to_you_my_boy (98 frames)
-#   task 3  training subject 002914589, SEN_however_a_boys_lively_eyes_might_rove (123 frames)
+#   task 3  training subject 002914589, SEN_boy_youre_stirrin_early_a_sleepy_voice_said (136 frames)
 # Per-frame MATCH needs about 18 GB (nvidia-smi peak on the 4090), so a full A100 40GB is enough. Not a MIG slice:
 # MIG has no graphics contexts, which the EGL rendering of the coarse-mesh and orbit panels needs. On the 4090 one
 # sequence takes about 8 min.
@@ -24,7 +24,7 @@ CONFIGS=(
   configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin
   configs/match/eval_sequence_multiface_5372021_SEN_a_good_morrow.gin
   configs/match/eval_sequence_multiface_002645310_SEN_a_good_morrow.gin
-  configs/match/eval_sequence_multiface_002914589_SEN_however_a_boys_lively_eyes_might_rove.gin
+  configs/match/eval_sequence_multiface_002914589_SEN_boy_youre_stirrin_early.gin
 )
 task=${SLURM_ARRAY_TASK_ID:?run as an array job}
 config=${CONFIGS[$task]:-}
