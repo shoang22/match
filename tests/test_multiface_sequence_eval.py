@@ -165,51 +165,104 @@ def test_a_capture_type_that_does_not_know_its_frame_rate_needs_the_configured_v
         eval_sequence.resolve_capture_fps(capture, configured=None)
 
 
-# --- the eval config ---
+# --- the eval configs ---
 
-CONFIG = 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
 SUBSET = json.loads(Path('configs/data/multiface_subset.json').read_text())
 EVALUATION = SUBSET['evaluation']
+CONFIG = 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
+# The held-out subjects' evaluation sentence, and a training subject's sentence for the gap between training and
+# held-out metrics (#79): config -> subject
+HELDOUT_CONFIGS = {
+    CONFIG: '8870559',
+    'configs/match/eval_sequence_multiface_5372021_SEN_a_good_morrow.gin': '5372021',
+    'configs/match/eval_sequence_multiface_002645310_SEN_a_good_morrow.gin': '002645310',
+}
+TRAINING_CONFIG = 'configs/match/eval_sequence_multiface_002914589_SEN_however_a_boys_lively_eyes_might_rove.gin'
+MULTIFACE_CONFIGS = {**HELDOUT_CONFIGS, TRAINING_CONFIG: '002914589'}
+
+
+def parsed(config):
+    """The config's Options, as the run builds them (macros resolved); its other bindings stay queryable until the
+    next parse."""
+    gin.clear_config()
+    gin.parse_config_files_and_bindings(config_files=[config], bindings=[], skip_unknown=True)
+    return Options()
 
 
 @pytest.fixture
 def eval_config():
-    """The config's Options, as the run builds them (macros resolved); its other bindings stay queryable."""
+    yield parsed(CONFIG)
     gin.clear_config()
-    gin.parse_config_files_and_bindings(config_files=[CONFIG], bindings=[], skip_unknown=True)
-    yield Options()
+
+
+@pytest.fixture(params=sorted(MULTIFACE_CONFIGS))
+def multiface_config(request):
+    """(config path, its Options)"""
+    yield request.param, parsed(request.param)
     gin.clear_config()
+
+
+def dataset_kwargs(options):
+    (params,) = options.val_loader_params
+    assert params['cls'] == 'multiface'
+    return params['kwargs']['dataset_kwargs']
 
 
 def test_the_eval_config_evaluates_the_subsets_heldout_sequence_with_pretrained_per_frame_match(eval_config):
-    (params,) = eval_config.val_loader_params
-    kwargs = params['kwargs']['dataset_kwargs']
-    assert params['cls'] == 'multiface'
+    kwargs = dataset_kwargs(eval_config)
     assert kwargs['only_subjects'] == [EVALUATION['subject']] and EVALUATION['subject'] in SUBSET['heldout_subjects']
-    assert kwargs['segment'] == EVALUATION['sequence'] and kwargs['frame_stride'] == 1 and kwargs['nframes'] == -1
-    assert eval_config.load_pretrained_model == 'assets/pretrained_models/match/uv_res_1024'
-    assert eval_config.load_pretrained_model_ckpt == 860_000
-    assert eval_config.temporal is False
+    assert kwargs['segment'] == EVALUATION['sequence']
+    assert gin.query_parameter('%HELDOUT_CAMERA_IDS') == EVALUATION['heldout_cameras']
 
 
-def test_the_eval_configs_heldout_cameras_are_the_subsets_and_none_is_an_input_camera(eval_config):
-    (params,) = eval_config.val_loader_params
-    kwargs = params['kwargs']['dataset_kwargs']
-    subject = SUBSET['subjects'][EVALUATION['subject']]
+def test_each_eval_config_scores_every_frame_of_its_subjects_sequence_with_pretrained_per_frame_match(
+        multiface_config):
+    config, options = multiface_config
+    kwargs = dataset_kwargs(options)
+    assert kwargs['only_subjects'] == [MULTIFACE_CONFIGS[config]]
+    assert kwargs['frame_stride'] == 1 and kwargs['nframes'] == -1
+    assert kwargs['segment'] in SUBSET['subjects'][MULTIFACE_CONFIGS[config]]['sequences']
+    assert options.load_pretrained_model == 'assets/pretrained_models/match/uv_res_1024'
+    assert options.load_pretrained_model_ckpt == 860_000
+    assert options.temporal is False
+
+
+def test_the_heldout_subjects_configs_evaluate_the_evaluation_sentence_of_all_three_heldout_subjects():
+    subjects = []
+    for config, subject in HELDOUT_CONFIGS.items():
+        kwargs = dataset_kwargs(parsed(config))
+        assert kwargs['segment'] == EVALUATION['sequence']
+        subjects.append(kwargs['only_subjects'][0])
+    gin.clear_config()
+
+    assert sorted(subjects) == sorted(SUBSET['heldout_subjects'])
+
+
+def test_the_training_subjects_config_evaluates_a_sentence_it_trains_on():
+    kwargs = dataset_kwargs(parsed(TRAINING_CONFIG))
+    gin.clear_config()
+    (subject,) = kwargs['only_subjects']
+
+    assert subject in SUBSET['subjects'] and subject not in [*SUBSET['heldout_subjects'], *SUBSET['excluded_subjects']]
+    assert kwargs['segment'] not in (EVALUATION['sequence'], SUBSET['validation_sequence'])
+
+
+def test_each_eval_configs_heldout_cameras_are_its_subjects_three_spare_cameras_and_none_is_an_input_camera(
+        multiface_config):
+    config, options = multiface_config
+    kwargs = dataset_kwargs(options)
+    subject = SUBSET['subjects'][MULTIFACE_CONFIGS[config]]
     heldout = gin.query_parameter('%HELDOUT_CAMERA_IDS')  # eval_sequence.heldout_camera_ids
 
-    assert heldout == EVALUATION['heldout_cameras']
+    assert heldout == subject['cameras'][12:]  # the 3 the extra camera angles pick
     assert not set(heldout) & set(subject['cameras'][:12])  # the 12 the camera-angle slots pick
     assert kwargs['camera_angles'] == SUBSET['camera_angles']
     assert kwargs['extra_camera_angles'] == [subject['camera_angles'][c] for c in heldout]
 
 
-def test_the_eval_config_reads_capture_fps_from_the_data(eval_config):
+def test_each_eval_config_reads_capture_fps_from_the_data_and_shows_every_frame(multiface_config):
     assert gin.query_parameter('%CAPTURE_FPS') is None  # eval_sequence.capture_fps = %CAPTURE_FPS
-
-
-def test_the_eval_configs_grid_video_shows_every_frame_of_a_30_fps_sequence(eval_config):
-    # 123 frames whose IDs step by 3 on the 90-per-second clock, as the evaluation sequence's
+    # frame IDs stepping by 3 on the 90-per-second clock, as Multiface's
     frame_ids = [f'{49788 + 3 * i:06d}' for i in range(123)]
 
     schedule = eval_sequence.seq_outputs.output_frame_schedule(frame_ids, gin.query_parameter('eval_sequence.fps'), 90)
@@ -217,7 +270,18 @@ def test_the_eval_configs_grid_video_shows_every_frame_of_a_30_fps_sequence(eval
     assert sorted(set(schedule)) == list(range(123))
 
 
-OTHER_EVAL_CONFIGS = sorted(str(p) for p in Path('configs/match').glob('eval_sequence*.gin') if str(p) != CONFIG)
+def test_the_eval_configs_write_to_different_folders():
+    out_dirs = set()
+    for config in MULTIFACE_CONFIGS:
+        parsed(config)
+        out_dirs.add(gin.query_parameter('%OUT_DIR'))
+    gin.clear_config()
+
+    assert len(out_dirs) == len(MULTIFACE_CONFIGS)
+
+
+OTHER_EVAL_CONFIGS = sorted(str(p) for p in Path('configs/match').glob('eval_sequence*.gin')
+                            if str(p) not in MULTIFACE_CONFIGS)
 
 
 @pytest.mark.parametrize('config', OTHER_EVAL_CONFIGS)
