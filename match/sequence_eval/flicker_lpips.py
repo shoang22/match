@@ -85,8 +85,9 @@ def plot(points: list[dict], mean: list[dict], path):
                 ax.spines[side].set_visible(False)
             if row == 0:
                 ax.set_title(title, fontsize=8)
-    axes[0][0].legend(fontsize=8, frameon=False, loc='best')
-    fig.tight_layout()
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    fig.legend(handles, labels, fontsize=8, frameon=False, loc='lower center', ncol=len(labels))
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
     fig.savefig(path, dpi=120)
     plt.close(fig)
 
