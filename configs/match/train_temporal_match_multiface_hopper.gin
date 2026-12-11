@@ -19,11 +19,31 @@
 #            40   68.6 GiB, 71 s                  62.7 GiB, 270 s      147 GiB
 #            48   out of GPU memory at the first step
 # About 9.6 GiB plus 1.45 GiB and 1.8 s per frame. 40 is the longest length that leaves 10% of the card's 80 GB free
-# (10.6 GiB); 44 would leave about 4.8 GiB. Host RAM: the 8 training DataLoader workers hold whole clips, so the job asks
-# for 200G (a job with 96G was killed at 32). Validation (max_val_steps = 10 clips) takes about 45 min per pass at 40.
-# More GPUs add clips per step (BATCH_SIZE is clips per GPU), not frames per clip. Sequence inference windows must match
+# (10.6 GiB); 44 would leave about 4.8 GiB. Host RAM: DataLoader workers hold whole clips; with 8 training and 2
+# validation workers a run peaked at 147 GiB (a job with 96G was killed at 32). Sequence inference windows must match
 # the training clip length (#65), so each window costs as much as a clip here.
+#
+# GPUs and step budget (#82). Each run trains data parallel on 2 A100 80GB (scripts/hopper/train_temporal_match_multiface.sbatch):
+# 2 clips per step, one per GPU. H100s were not used: contrib-H100 jobs waited days on priority, and their step time
+# was never measured. Hopper allows 8 A100 80GB per user, so the 2x2's four runs fit at once.
+#   - Workers: 4 training and 1 per validation set per GPU, 12 in the job, against #73's 10 on one GPU; the job asks
+#     for 240G so that two runs share a node (488 GiB for 4 cards).
+#   - Validation: each GPU scores max_val_steps = 5 clips of each set, so a pass scores 10 clips per set, as #72 chose,
+#     in about 2 x 5 x 270 s = 45 min.
+#   - Budget, from #73's single-A100 timings until the 2-GPU check job (scripts/hopper/check_multiface_training_2gpu.sbatch)
+#     measures the real ones: 4,250 steps x 71 s = 83.8 h, plus 17 validation passes x 45 min = 12.8 h, plus about 10 min
+#     of startup: 96.7 h, 81% of gpuq's 5 days. 8,500 clips, about 2.8 passes over the 3,033 training clips of 40.
+#   - A checkpoint at every validated step (every 250 steps, about 5 h), for choosing checkpoints on held-out validation;
+#     gpuq does not preempt, and a resubmission resumes from the latest one.
 
 include 'configs/match/train_temporal_match_multiface.gin'
 NAME = 'temporal_match_multiface_hopper'
 CLIP_LENGTH = 40
+NUM_WORKERS = 4  # per GPU
+VAL_NUM_WORKERS = 1  # per validation set and GPU: a clip takes minutes on the GPU
+
+Options:
+  max_train_steps = 4_250
+  eval_freq = 250
+  save_freq = 250
+  max_val_steps = 5  # clips per validation set and GPU
