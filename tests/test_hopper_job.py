@@ -9,6 +9,18 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 JOB = REPO / 'scripts/hopper/train_temporal_match_multiface.sbatch'
 CHECK_JOB = REPO / 'scripts/hopper/check_multiface_training_2gpu.sbatch'
+# the 2x2's full runs, one job file per cell (`hop submit` passes no arguments): cell -> (job file, config, temporal
+# attention, trajectory smoothness loss)
+FULL_RUNS = {
+    'temporal': ('train_multiface_2x2_temporal.sbatch',
+                 'configs/match/train_temporal_match_multiface_hopper.gin', True, False),
+    'temporal_loss': ('train_multiface_2x2_temporal_loss.sbatch',
+                      'configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin', True, True),
+    'match_clips': ('train_multiface_2x2_match_clips.sbatch',
+                    'configs/match/train_match_clips_multiface_hopper.gin', False, False),
+    'match_clips_loss': ('train_multiface_2x2_match_clips_temporal_loss.sbatch',
+                         'configs/match/train_match_clips_multiface_temporal_loss_hopper.gin', False, True),
+}
 
 # Like Miniforge's bin/activate: sourced without arguments it sees the caller's, and takes at most one (the env name).
 ACTIVATE = '''\
@@ -51,7 +63,7 @@ def run_job(tmp_path):
              '*) echo "NVIDIA A100-SXM4-80GB";; esac\n')
   # the job scripts run from the checkout's root, where the training job script is
   (checkout / 'scripts/hopper').mkdir(parents=True)
-  for script in (JOB, CHECK_JOB):
+  for script in (JOB, CHECK_JOB, *(REPO / 'scripts/hopper' / job for job, *_ in FULL_RUNS.values())):
     if script.exists():
       shutil.copy(script, checkout / 'scripts/hopper' / script.name)
 
@@ -273,3 +285,42 @@ def test_the_check_job_never_rebuilds_the_shared_gsplat_build(run_job, tmp_path)
   assert result.returncode == 0, result.stderr
   assert len(torchrun_calls(tmp_path)) == len(CELLS)
   assert so.read_text() == 'built for sm_80'
+
+
+def full_run(run_job, tmp_path, cell) -> tuple[str, dict]:
+  """The config and gin bindings the cell's full-run job trains with."""
+  job, *_ = FULL_RUNS[cell]
+  result, torchrun_args = run_job(job=REPO / 'scripts/hopper' / job, SLURM_GPUS_ON_NODE='2')
+  assert result.returncode == 0, result.stderr
+  assert '--nproc-per-node=2' in torchrun_args
+  return torchrun_args[torchrun_args.index('--gin_configs') + 1], gin_bindings(torchrun_args)
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+@pytest.mark.parametrize('cell', FULL_RUNS)
+def test_each_cells_full_run_trains_its_config_on_the_training_jobs_resources_for_five_days(run_job, tmp_path, cell):
+  job, config, _, _ = FULL_RUNS[cell]
+  options, run_options = sbatch_options(REPO / 'scripts/hopper' / job), sbatch_options(JOB)
+
+  for k in ('--partition', '--qos', '--gres', '--cpus-per-task', '--mem', '--time'):
+    assert options[k] == run_options[k], k
+  assert (options['--gres'], options['--mem'], options['--time']) == ('gpu:A100.80gb:2', '128G', '5-00:00:00')
+  assert full_run(run_job, tmp_path, cell)[0] == config
+
+
+@pytest.mark.skipif(not Path('assets').exists(), reason='parsing the configs needs assets/')
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_the_four_full_runs_are_the_2x2_and_write_to_four_folders_of_their_own(run_job, tmp_path):
+  from training_configs import parsed_options
+  folders = set()
+  for cell, (_, config, attention, loss) in FULL_RUNS.items():
+    (tmp_path / 'home/torchrun_args').unlink(missing_ok=True)
+    config_path, bindings = full_run(run_job, tmp_path, cell)
+    opt = parsed_options(config_path, [f'{k} = {v}' for k, v in bindings.items()])
+    assert opt.temporal == attention, cell
+    assert (opt.temporal_loss_weight > 0) == loss, cell
+    # not the folder of any short run of the same config (the #73 dry check, the 2-GPU checks), which it would resume
+    assert opt.base_folder != parsed_options(config_path).base_folder, cell
+    folders.add(opt.base_folder)
+
+  assert len(folders) == len(FULL_RUNS)
