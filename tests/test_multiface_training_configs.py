@@ -250,8 +250,7 @@ def test_the_hopper_fine_tune_is_the_fine_tune_with_longer_clips():
 
   for k in ('temporal', 'temporal_freeze_spatial', 'temporal_spatial_lr', 'grad_checkpoint', 'optimizer',
             'lr_scheduler', 'load_pretrained_model', 'load_pretrained_model_ckpt', 'num_input_views', 'num_render_views',
-            'geom_only_steps', 'mesh_vert_weight', 'xyz_weight', 'noloss_masks', 'temporal_loss_weight',
-            'max_val_steps'):
+            'geom_only_steps', 'mesh_vert_weight', 'xyz_weight', 'noloss_masks', 'temporal_loss_weight'):
     assert getattr(opt, k) == getattr(base, k), k
   for split in ('only_subjects', 'exclude_subjects', 'training', 'root_path', 'uv_directory', 'mask_directory'):
     assert train_dataset(opt).get(split) == train_dataset(base).get(split), split
@@ -269,20 +268,108 @@ def test_the_hopper_trajectory_smoothness_variant_is_the_hopper_fine_tune_plus_t
   assert opt.base_folder not in (hopper.base_folder, loss.base_folder)
 
 
-def test_one_hopper_job_trains_the_hopper_fine_tune_on_the_card_its_clip_length_was_measured_on():
-  job = Path(HOPPER_JOB).read_text()
-
-  assert '#SBATCH --gres=gpu:A100.80gb:1' in job.splitlines()
-  assert HOPPER_CONFIG in job
+def sbatch_options(path) -> dict:
+  return dict(line[len('#SBATCH '):].split('#')[0].strip().split('=', 1)
+              for line in Path(path).read_text().splitlines() if line.startswith('#SBATCH --'))
 
 
-def test_one_hopper_job_asks_for_more_host_memory_than_its_clip_length_was_measured_to_use():
+# #82: an H100 step at clip 40 was not measured (contrib-H100 jobs waited days on priority), so each run trains data
+# parallel on 2 A100 80GB, the card its clip length was measured on, on gpuq, which does not preempt. Hopper allows 8
+# A100 80GB per user: the four runs of the 2x2 at 2 each use all of them.
+GPUS_PER_RUN = 2
+A100_80GB_PER_USER, RUNS = 8, 4
+
+
+def test_one_hopper_job_trains_the_hopper_fine_tune_on_two_of_the_cards_its_clip_length_was_measured_on():
+  options = sbatch_options(HOPPER_JOB)
+
+  assert (options['--partition'], options['--qos']) == ('gpuq', 'gpu')
+  assert options['--gres'] == f'gpu:A100.80gb:{GPUS_PER_RUN}'
+  assert RUNS * GPUS_PER_RUN <= A100_80GB_PER_USER
+  assert HOPPER_CONFIG in Path(HOPPER_JOB).read_text()
+
+
+# #73's runs had 8 training and 2 validation DataLoader workers on one GPU. Each worker holds whole clips and its own copy
+# of what it touches of the training process, so host memory is taken to grow with the number of workers: 1/10 of the
+# measured peak per worker, the training process's own share included. A100.80gb nodes have 488 GiB for their 4 cards.
+WORKERS_IN_73S_RUNS = 10
+A100_80GB_NODE_GIB, A100_80GB_PER_NODE = 488, 4
+
+
+def dataloader_workers(opt) -> int:
+  """DataLoader workers per training process: the training set's and one pool per validation set."""
+  return (opt.train_loader_params['kwargs']['dataloader_kwargs']['num_workers']
+          + sum(p['kwargs']['dataloader_kwargs']['num_workers'] for p in opt.val_loader_params))
+
+
+def test_one_hopper_job_asks_for_more_host_memory_than_its_workers_were_measured_to_use_and_two_fit_one_node():
   opt = parsed_options(HOPPER_CONFIG)
-  [mem] = [line.split('=')[1].split()[0] for line in Path(HOPPER_JOB).read_text().splitlines()
-           if line.startswith('#SBATCH --mem=')]
+  mem = sbatch_options(HOPPER_JOB)['--mem']
+  per_worker = HOST_PEAK_GIB[opt.clip_length] / WORKERS_IN_73S_RUNS
 
   assert mem.endswith('G')
-  assert int(mem[:-1]) >= HOST_HEADROOM * HOST_PEAK_GIB[opt.clip_length]
+  assert int(mem[:-1]) >= HOST_HEADROOM * GPUS_PER_RUN * dataloader_workers(opt) * per_worker
+  # two runs of 2 GPUs share a node of 4
+  assert (A100_80GB_PER_NODE // GPUS_PER_RUN) * int(mem[:-1]) <= A100_80GB_NODE_GIB
+
+
+def test_one_hopper_job_has_a_cpu_for_each_training_process_and_each_of_its_workers():
+  opt = parsed_options(HOPPER_CONFIG)
+
+  assert int(sbatch_options(HOPPER_JOB)['--cpus-per-task']) >= GPUS_PER_RUN * (1 + dataloader_workers(opt))
+
+
+def test_validation_loads_clips_with_one_worker_per_set_on_hopper():
+  # a validation clip takes minutes on the GPU (270 s at 40 on an A100), so one worker per set keeps up
+  for val in parsed_options(HOPPER_CONFIG).val_loader_params:
+    assert val['kwargs']['dataloader_kwargs']['num_workers'] == 1
+
+
+# The step budget (#82). Estimates until the 2-GPU check job measures them: #73's training step at clip 40 on one A100
+# 80GB (71 s; a data-parallel step on 2 cards is taken to cost the same, since only the small temporal weights are
+# synchronised) and a validation clip (270 s). Validation is split over the GPUs: each process scores max_val_steps
+# clips of each set, at the same time as the other.
+STEP_S, VALIDATION_CLIP_S = 71, 270
+STARTUP_S = 10 * 60  # environment, data index, gsplat build on a new card type, the first step's warm-up (250 s)
+JOB_S = 5 * 24 * 3600  # gpuq's limit: one job
+BUDGET_SHARE = 0.85  # slack for the estimates, checkpoint saves and slower nodes
+VALIDATION_POINTS = 15  # at least this many points on each validation curve
+CLIPS_PER_VALIDATION_SET = 10  # per pass, as #72 chose: 45 min per 10 clips on one A100
+
+
+def run_seconds(opt) -> float:
+  passes = opt.max_train_steps // opt.eval_freq
+  validation_pass_s = len(opt.val_loader_params) * opt.max_val_steps * VALIDATION_CLIP_S
+  return STARTUP_S + opt.max_train_steps * STEP_S + passes * validation_pass_s
+
+
+@pytest.mark.parametrize('config', [HOPPER_CONFIG, HOPPER_TEMPORAL_LOSS_CONFIG])
+def test_a_hopper_run_trains_its_step_budget_with_its_validation_passes_inside_one_job(config):
+  opt = parsed_options(config)
+
+  assert opt.max_train_steps != 100_000  # the placeholder
+  assert run_seconds(opt) <= BUDGET_SHARE * JOB_S
+  # the budget isn't left mostly unused: another validation interval of steps would not fit
+  assert run_seconds(opt) + opt.eval_freq * STEP_S + len(opt.val_loader_params) * opt.max_val_steps * VALIDATION_CLIP_S > (
+      BUDGET_SHARE * JOB_S)
+
+
+def test_a_hopper_run_validates_often_enough_for_curves_on_the_same_clips_as_a_single_gpu_pass():
+  opt = parsed_options(HOPPER_CONFIG)
+
+  assert opt.max_train_steps % opt.eval_freq == 0  # the last step is validated
+  assert opt.max_train_steps // opt.eval_freq >= VALIDATION_POINTS
+  assert opt.early_eval == 0 and not opt.initial_eval
+  assert opt.max_val_steps * GPUS_PER_RUN == CLIPS_PER_VALIDATION_SET
+
+
+def test_a_hopper_run_saves_a_checkpoint_at_every_validated_step():
+  # checkpoints are chosen on held-out validation (#85), so each validated step needs its checkpoint; a resubmission
+  # after a failure then loses at most one validation interval
+  opt = parsed_options(HOPPER_CONFIG)
+
+  assert opt.eval_freq % opt.save_freq == 0
+  assert opt.save_freq * STEP_S <= 6 * 3600
 
 
 # The 2x2's attention-off cells on Multiface (#86): per-frame MATCH trained on the Hopper fine-tune's clips with only its

@@ -3,10 +3,11 @@
 #   sbatch scripts/hopper/train_temporal_match_multiface.sbatch [<config> [train_match.py arguments]]
 # or, with the hopper skill's `hop`: hop submit scripts/hopper/train_temporal_match_multiface.sbatch --tag multiface
 #
-# It trains <config>, by default configs/match/train_temporal_match_multiface_hopper.gin, on one A100 80GB, the card
-# its clip length was measured on. The trajectory smoothness variant is
-# configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin. Arguments after the config are passed on to
-# scripts/match/train_match.py, e.g. --gin_bindings "NAME = '<run>'".
+# It trains <config>, by default configs/match/train_temporal_match_multiface_hopper.gin, data parallel on two A100 80GB,
+# the card its clip length was measured on (#82): one training process per GPU, BATCH_SIZE clips per GPU, so 2 clips per
+# step. Hopper allows 8 A100 80GB per user, so the 2x2's four runs fit at once. The other cells:
+# configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin and configs/match/train_match_clips_multiface*_hopper.gin.
+# Arguments after the config are passed on to scripts/match/train_match.py, e.g. --gin_bindings "NAME = '<run>'".
 #
 # Data and outputs live in <root> = $HOPPER_OUT (set by `hop submit`), else $SCRATCH/match:
 #   <root>/data      the Multiface subset (scripts/data/download_multiface.py), masks, segmentations and TEMPEH predictions
@@ -17,9 +18,9 @@
 #SBATCH --job-name=match-multiface
 #SBATCH --partition=gpuq
 #SBATCH --qos=gpu
-#SBATCH --gres=gpu:A100.80gb:1
-#SBATCH --cpus-per-task=12
-#SBATCH --mem=200G                # DataLoader workers hold whole clips: clips of 40 peaked at 147 GiB of host RAM
+#SBATCH --gres=gpu:A100.80gb:2
+#SBATCH --cpus-per-task=16        # per GPU: the training process, NUM_WORKERS training and 1 worker per validation set
+#SBATCH --mem=240G                # DataLoader workers hold whole clips; two runs fit one node (488 GiB for 4 cards)
 #SBATCH --time=5-00:00:00
 
 # The env name as activate's one argument: sourced without one, it would see this script's arguments and refuse them.
@@ -39,8 +40,15 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1)
 export TORCH_EXTENSIONS_DIR="$HOME/.cache/torch_extensions/sm_${cap//./}"
 
+# gsplat's first import compiles its extension, deleting the build lock first: build it here, once, so that the training
+# processes don't compile into the same folder at the same time.
+python -c 'import gsplat.cuda._backend'
+
 config=${1:-configs/match/train_temporal_match_multiface_hopper.gin}
 shift || true
+# one training process per GPU Slurm gave the job (the job sees only those)
+gpus=${SLURM_GPUS_ON_NODE:-$(nvidia-smi --query-gpu=index --format=csv,noheader | wc -l)}
+echo "training $config on $gpus GPU(s)"
 PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-  torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/train_match.py \
+  torchrun --standalone --nnodes=1 --nproc-per-node="$gpus" scripts/match/train_match.py \
   --gin_configs "$config" "$@"

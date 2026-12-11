@@ -43,6 +43,9 @@ MULTIFACE_TRAIN_SUBJECTS = ['002914589', '6795937', '6674443', '2183941', '00264
 # that checkpoints are not chosen on the sequence that evaluates them. Validation uses their other sentence.
 MULTIFACE_EVAL_SEQUENCE = 'SEN_a_good_morrow_to_you_my_boy'
 
+# DataLoader workers of each validation set (NUM_WORKERS: the training set's, per GPU)
+VAL_NUM_WORKERS = 2
+
 MULTIFACE_ROOT = 'data/multiface'
 MULTIFACE_MASK_DIR = 'data/sapiens_masks/multiface'
 MULTIFACE_SEGMENTATION_DIR = 'data/sapiens_segmentations/multiface/sapiens_1b'
@@ -116,7 +119,7 @@ Options:
       'kwargs': {
         'dataloader_kwargs': {
           'batch_size': 1,
-          'num_workers': 2,
+          'num_workers': %VAL_NUM_WORKERS,
         },
         'dataset_kwargs': {
           'root_path': %MULTIFACE_ROOT,
@@ -152,7 +155,7 @@ Options:
       'kwargs': {
         'dataloader_kwargs': {
           'batch_size': 1,
-          'num_workers': 2,
+          'num_workers': %VAL_NUM_WORKERS,
         },
         'dataset_kwargs': {
           'root_path': %MULTIFACE_ROOT,
