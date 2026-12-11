@@ -11,9 +11,12 @@ rigid part is the best rotation and translation of the coarse mesh onto the regi
 angle and the offset between the two meshes' centroids. `rigid_median_mm` is the median distance left after it, the
 error in the mesh's shape.
 
-Run over the Multiface subset (configs/data/multiface_subset.json), writing one CSV row per frame:
+Run over the Multiface subset (configs/data/multiface_subset.json), writing one CSV row per frame and printing the
+summaries per subject and per sequence. --captures needs only the subset's metadata and tracked meshes:
+  python scripts/data/download_multiface.py --subset configs/data/multiface_subset.json --assets metadata mesh \\
+      --dest data/multiface_meshes_t81
   PYTHONPATH=$(pwd) conda run -n match python scripts/tempeh/coarse_mesh_error.py \
-      --captures data/multiface --predictions data/tempeh_predictions/multiface/subset_stride1/multiface \
+      --captures data/multiface_meshes_t81 --predictions data/tempeh_predictions/multiface/subset_stride1/multiface \
       --out experiments/coarse_mesh_error/frames.csv
 """
 import argparse
