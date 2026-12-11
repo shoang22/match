@@ -96,20 +96,47 @@ def test_the_fine_tune_lists_the_heldout_subjects_and_never_trains_on_them(tmp_p
   assert multiface_subjects_kept(dataset, everyone, tmp_path) == everyone - heldout
 
 
+def validation_sets(opt) -> dict:
+  return {val['name']: val for val in opt.val_loader_params}
+
+
+HELDOUT_VALIDATION, TRAINING_VALIDATION = 'multiface_val', 'multiface_train'
+
+
 def test_validation_scores_clips_of_the_heldout_subjects_at_the_training_frame_rate(tmp_path):
   opt = parsed_options(CONFIG)
   train = train_dataset(opt)
   heldout, everyone = set(subset()['heldout_subjects']), set(subset()['subjects'])
+  val = validation_sets(opt)[HELDOUT_VALIDATION]
+  dataset = val['kwargs']['dataset_kwargs']
 
-  assert opt.val_loader_params
-  for val in opt.val_loader_params:
-    dataset = val['kwargs']['dataset_kwargs']
-    assert val['cls'] == 'multiface'
-    assert multiface_subjects_kept(dataset, everyone, tmp_path) == heldout
-    assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
-        train['clip_length'], train['clip_stride'], 1)
-    # checkpoints are not chosen on the sequence that evaluates them
-    assert subset()['evaluation']['sequence'] in dataset['skip_sequences']
+  assert val['cls'] == 'multiface'
+  assert multiface_subjects_kept(dataset, everyone, tmp_path / 'subjects') == heldout
+  assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
+      train['clip_length'], train['clip_stride'], 1)
+  # checkpoints are not chosen on the sequence that evaluates them
+  assert subset()['evaluation']['sequence'] in dataset['skip_sequences']
+
+
+def test_validation_scores_training_subject_clips_next_to_the_heldout_ones(tmp_path):
+  # 13 subjects can overfit (#77): the gap between training and held-out subjects is logged on the same schedule,
+  # on clips like the training ones, and every pass scores the same clips
+  opt = parsed_options(CONFIG)
+  train = train_dataset(opt)
+  everyone = set(subset()['subjects'])
+  sets = validation_sets(opt)
+  dataset = sets[TRAINING_VALIDATION]['kwargs']['dataset_kwargs']
+
+  assert set(sets) == {HELDOUT_VALIDATION, TRAINING_VALIDATION}
+  assert sets[TRAINING_VALIDATION]['cls'] == 'multiface'
+  assert multiface_subjects_kept(dataset, everyone, tmp_path) == multiface_subjects_kept(train, everyone, tmp_path)
+  assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
+      train['clip_length'], train['clip_stride'], 1)
+  for k in ('root_path', 'mask_directory', 'sapiens_segmentation_directory', 'uv_directory', 'coarse_mesh_directory',
+            'require_segmentation', 'camera_angles', 'head_crop', 'height', 'width'):
+    assert dataset[k] == sets[HELDOUT_VALIDATION]['kwargs']['dataset_kwargs'][k], k
+  for val in sets.values():
+    assert val['kwargs']['dataset_kwargs']['deterministic_shuffle']
 
 
 def test_the_fine_tune_trains_without_the_trajectory_smoothness_loss():
@@ -256,3 +283,81 @@ def test_one_hopper_job_asks_for_more_host_memory_than_its_clip_length_was_measu
 
   assert mem.endswith('G')
   assert int(mem[:-1]) >= HOST_HEADROOM * HOST_PEAK_GIB[opt.clip_length]
+
+
+# The 2x2's attention-off cells on Multiface (#86): per-frame MATCH trained on the Hopper fine-tune's clips with only its
+# offset head training, trajectory smoothness loss off and on, so that every cell of the 2x2 has seen the same data.
+PER_FRAME_HOPPER_CONFIG = 'configs/match/train_match_clips_multiface_hopper.gin'
+PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG = 'configs/match/train_match_clips_multiface_temporal_loss_hopper.gin'
+AVA_PER_FRAME_CONFIG = 'configs/match/train_match_clips_temporal_loss.gin'
+
+
+def test_the_attention_off_cell_trains_only_per_frame_matchs_offset_head_at_its_lower_learning_rate():
+  temporal, opt, ava = (
+      parsed_options(HOPPER_CONFIG), parsed_options(PER_FRAME_HOPPER_CONFIG), parsed_options(AVA_PER_FRAME_CONFIG))
+
+  assert not opt.temporal  # no temporal attention
+  assert opt.train_offset_head_only  # spatial weights frozen but for the offset head; Sapiens is never trained
+  assert opt.fine_tune  # step 0 from the pretrained weights, not the pretrained run's optimizer and step
+  assert opt.optimizer == ava.optimizer  # Ava-256's per-frame-on-clips learning rate
+  assert opt.optimizer['lr'] < temporal.optimizer['lr']
+  assert opt.temporal_loss_weight == 0
+  assert opt.base_folder not in (temporal.base_folder, ava.base_folder)
+
+
+# what the 2x2's cells share: the data, clips and held-out subjects, both validation sets, the losses and the schedule
+SHARED_WITH_THE_TEMPORAL_CELLS = (
+    'clip_length', 'train_loader_params', 'val_loader_params', 'load_pretrained_model', 'load_pretrained_model_ckpt',
+    'grad_checkpoint', 'num_input_views', 'num_views', 'num_render_views', 'geom_only_steps', 'lpips_warmup_end',
+    'mesh_vert_weight', 'xyz_weight', 'l1_weight', 'ssim_weight', 'lpips_weight', 'noloss_masks', 'lr_scheduler',
+    'max_train_steps', 'save_freq', 'eval_freq', 'early_eval', 'early_eval_freq', 'max_val_steps', 'n_vissamples')
+
+
+def test_the_attention_off_cell_trains_on_the_temporal_cells_clips_data_and_schedule():
+  temporal, opt = parsed_options(HOPPER_CONFIG), parsed_options(PER_FRAME_HOPPER_CONFIG)
+  dataset = train_dataset(opt)
+
+  assert opt.clip_length == dataset['clip_length'] == 40 and dataset['clip_stride'] == 1
+  assert set(dataset['exclude_subjects']) == set(subset()['heldout_subjects'])
+  assert set(validation_sets(opt)) == {HELDOUT_VALIDATION, TRAINING_VALIDATION}
+  for k in SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(temporal, k), k
+
+
+# #82 chooses the step budget and the checkpoint and validation frequencies of the Multiface runs from H100 timings
+SET_BY_82 = {'Options.max_train_steps': 31_000, 'Options.save_freq': 1_500, 'Options.eval_freq': 3_000}
+
+
+@pytest.fixture
+def hopper_config_with_82s_choices(tmp_path, monkeypatch):
+  """A copy of the configs in which the temporal Hopper config sets SET_BY_82, parsed from there."""
+  import shutil
+  shutil.copytree('configs', tmp_path / 'configs')
+  (tmp_path / 'assets').symlink_to(Path('assets').resolve())
+  with open(tmp_path / HOPPER_CONFIG, 'a') as f:
+    f.write(''.join(f'\n{k} = {v}' for k, v in SET_BY_82.items()) + '\n')
+  monkeypatch.chdir(tmp_path)
+
+
+@pytest.mark.parametrize('config', [PER_FRAME_HOPPER_CONFIG, PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG],
+                         ids=['loss-off', 'loss-on'])
+def test_a_step_budget_and_frequencies_set_on_the_temporal_hopper_config_apply_to_both_attention_off_cells(
+    hopper_config_with_82s_choices, config):
+  opt = parsed_options(config)
+
+  assert (opt.max_train_steps, opt.save_freq, opt.eval_freq) == tuple(SET_BY_82.values())
+
+
+def test_the_attention_off_cell_with_the_trajectory_loss_adds_the_temporal_cells_30_fps_weight_and_nothing_else():
+  per_frame, opt, temporal_loss = (parsed_options(PER_FRAME_HOPPER_CONFIG),
+                                   parsed_options(PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG),
+                                   parsed_options(HOPPER_TEMPORAL_LOSS_CONFIG))
+
+  assert opt.temporal_loss_weight == 2.5e-3 and opt.temporal_loss_rgb_weight == 1000.  # temporal_loss_multiface.gin
+  assert (opt.temporal_loss_weight, opt.temporal_loss_rgb_weight) == (
+      temporal_loss.temporal_loss_weight, temporal_loss.temporal_loss_rgb_weight)
+  for k in ('temporal', 'train_offset_head_only', 'fine_tune', 'optimizer') + SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(per_frame, k), k
+  for k in SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(temporal_loss, k), k
+  assert opt.base_folder not in (per_frame.base_folder, temporal_loss.base_folder)

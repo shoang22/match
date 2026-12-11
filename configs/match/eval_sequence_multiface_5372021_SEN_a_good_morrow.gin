@@ -1,0 +1,19 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_multiface_5372021_SEN_a_good_morrow.gin
+# On Hopper: scripts/hopper/eval_multiface_baseline.sbatch runs it with the other three Multiface eval sequences (#79).
+# Sequence evaluation of the pretrained per-frame MATCH model on held-out subject 5372021's
+# SEN_a_good_morrow_to_you_my_boy, all 138 frames, rendered from its 3 held-out cameras. Everything else (data, metrics,
+# outputs, TEMPORAL and MODEL_PATH bindings for a temporal checkpoint) is the included 8870559 config's.
+
+include 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-multiface-5372021-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/multiface_5372021_SEN_a_good_morrow'
+SUBJECT = '5372021'
+SEGMENT = 'SEN_a_good_morrow_to_you_my_boy'
+
+# Held-out cameras (never inputs; the run checks every frame): the subject's 3 extra cameras in
+# configs/data/multiface_subset.json, with their exact [az, el] in degrees from the subject's head.
+#   400016 [17.0, 11.2]   interpolating, closest to frontal, so it is the fixed novel viewpoint
+#   400028 [-36.4, 10.8]  interpolating
+#   400042 [60.1, -1.0]   extrapolating
+HELDOUT_CAMERA_IDS = ['400016', '400028', '400042']
+HELDOUT_CAMERA_ANGLES = [[17.0, 11.2], [-36.4, 10.8], [60.1, -1.0]]

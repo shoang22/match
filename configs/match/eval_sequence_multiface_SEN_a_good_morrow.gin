@@ -15,10 +15,17 @@
 #
 # Image quality: #70's masks include some dark studio background next to the hair and the neck, which MATCH renders
 # white. The dataset takes the background patches out of the mask (#76, multiface_dataset.studio_background), which
-# raised masked PSNR / SSIM / LPIPS on the held-out cameras from 10.70 / 0.601 / 0.360 to 12.53 / 0.628 / 0.341. Most of
-# the error left is the prediction: MATCH renders the face's edge at the left image border faded, and the shoulders, the
-# chair headrest and flyaway hair are missing. Thin dark fringe along the hair outline (gaps narrower than 8 px at 2048
-# rows) stays in the mask.
+# raised masked PSNR / SSIM / LPIPS on the held-out cameras from 10.70 / 0.601 / 0.360 to 12.53 / 0.628 / 0.341. TEMPEH's
+# UV maps reached into the padding of the zoom to Ava-256's focal length, where MATCH read white input background, so
+# the head faded wherever an input camera's image ends; the dataset drops them there (#80,
+# multiface_dataset.drop_uv_in_padding): 13.85 / 0.641 / 0.327. Most of the error left lies in the 5-8% of the mask that
+# MATCH's Gaussians don't cover: flyaway hair with the dark background and the chair between its strands, which the
+# masks take in, and the shoulders, which the image losses never trained (Torso and clothing are in `noloss_masks`).
+# metrics.json's `coverage` section splits this out (metrics.ImageCoverage): compare checkpoints on its `uncovered`
+# and `psnr_covered` next to the masked scores.
+#
+# Blank frames: the release's images of input cameras 400049 and 400069 are all black at the last 3 frames (050148,
+# 050151, 050154), so those frames' predictions see 10 of the 12 inputs. The held-out cameras have no blank frame.
 #
 # Capture fps: not set here. The Multiface capture reports its frame IDs per second from frame_list.txt (frame IDs step by
 # 3 at 30 fps, so 90 per second), and the run stops if a configured CAPTURE_FPS disagrees.
