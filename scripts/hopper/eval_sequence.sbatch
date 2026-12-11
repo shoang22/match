@@ -16,7 +16,8 @@
 # Data and outputs live in <root> = $HOPPER_OUT (set by `hop submit`), else $SCRATCH/match, linked into the checkout as
 # data/, assets/ and experiments/, the paths the configs use (as train_temporal_match_multiface.sbatch does). Outputs go
 # to the config's OUT_DIR under experiments/. metrics.json's 'resources' section has the run's wall time and peak GPU
-# memory. Rendering (TEMPEH coarse-mesh and orbit panels) uses EGL; the videos need ffmpeg on PATH.
+# memory. Rendering (TEMPEH coarse-mesh and orbit panels) uses EGL; the videos need an ffmpeg that
+# encodes them (checked below).
 #SBATCH --job-name=match-eval
 #SBATCH --partition=gpuq
 #SBATCH --qos=gpu
@@ -29,9 +30,6 @@
 # The env name as activate's one argument: sourced without one, it would see this script's arguments and refuse them.
 source "$HOME/miniforge/bin/activate" match || { echo "could not activate the match conda env" >&2; exit 1; }
 set -eo pipefail
-
-if ! command -v ffmpeg >/dev/null && command -v module >/dev/null; then module load ffmpeg 2>/dev/null || true; fi
-command -v ffmpeg >/dev/null || { echo "ffmpeg is not on PATH: the eval could not write its videos" >&2; exit 1; }
 
 root=${HOPPER_OUT:-${SCRATCH:-/scratch/$USER}/match}
 for d in data assets experiments; do
@@ -47,8 +45,22 @@ cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1)
 export TORCH_EXTENSIONS_DIR="$HOME/.cache/torch_extensions/sm_${cap//./}"
 
 # Encode two frames as the eval's videos are encoded before any GPU work: job 4353589 scored every frame and then
-# failed at grid.mp4 (#79). Prints the ffmpeg it used; on failure, ffmpeg's own error output.
-PYTHONPATH=$(pwd) python scripts/hopper/check_video_encoding.py
+# failed at grid.mp4 (#79). Prints the ffmpeg it used; on failure, ffmpeg's own error output. If the ffmpeg on PATH
+# fails (or there is none), load Hopper's ffmpeg modules in turn, newest first, and keep the first that encodes; stop
+# only if none does, after printing each one's error.
+check_video_encoding() { PYTHONPATH=$(pwd) python scripts/hopper/check_video_encoding.py; }
+if ! check_video_encoding; then
+  encodes=
+  if command -v module >/dev/null; then
+    for m in ffmpeg/4.4.1-3l ffmpeg/4.2.2-ey ffmpeg/4.2.2-s3; do
+      echo "check_video_encoding: trying module $m" >&2
+      if module load "$m" && check_video_encoding; then encodes=$m; break; fi
+    done
+  else
+    echo "check_video_encoding: no module command to load Hopper's ffmpeg modules with" >&2
+  fi
+  [ -n "$encodes" ] || { echo "no ffmpeg encodes the eval videos: stopping before the eval" >&2; exit 1; }
+fi
 
 config=$1
 shift
