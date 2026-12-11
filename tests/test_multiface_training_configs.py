@@ -228,10 +228,7 @@ A100_80GB_PEAK_GIB = {
 # 48 ran out of GPU memory at its first step; 44 was not measured (about 74.4 GiB by the trend, inside the headroom).
 A100_80GB_GIB = 79.2
 HEADROOM_GIB = 0.1 * 80e9 / 2 ** 30  # 10% of the card's 80 GB: fragmentation, the allocator's reserve, variation
-# The same runs' host memory (sacct MaxRSS of the job, 8 training and 2 validation DataLoader workers), GiB. Clips of 32
-# were killed in a 96G job; these ran in 240G.
-HOST_PEAK_GIB = {32: 127.1, 36: 124.7, 40: 147.1}
-HOST_HEADROOM = 1.25  # the full data's longer sequences and index, and MaxRSS sampling between polls
+HOST_HEADROOM = 1.25  # host memory requested over measured
 
 
 def test_the_hopper_fine_tune_uses_the_longest_measured_clip_that_fits_one_a100_80gb_with_headroom():
@@ -289,10 +286,11 @@ def test_one_hopper_job_trains_the_hopper_fine_tune_on_two_of_the_cards_its_clip
   assert HOPPER_CONFIG in Path(HOPPER_JOB).read_text()
 
 
-# #73's runs had 8 training and 2 validation DataLoader workers on one GPU. Each worker holds whole clips and its own copy
-# of what it touches of the training process, so host memory is taken to grow with the number of workers: 1/10 of the
-# measured peak per worker, the training process's own share included. A100.80gb nodes have 488 GiB for their 4 cards.
-WORKERS_IN_73S_RUNS = 10
+# Host memory of a run on 2 A100 80GB at clip 40 (check job 4357202, 4 training and 1 per validation set DataLoader
+# workers per GPU, all three cells): 81.5 GB at its peak, Slurm's figure for the job's memory. sacct's MaxRSS (231 GiB)
+# counts the pages the workers share with their training process once per process. A100.80gb nodes have 488 GiB for
+# their 4 cards.
+HOST_PEAK_2GPU_GIB = 81.5
 A100_80GB_NODE_GIB, A100_80GB_PER_NODE = 488, 4
 
 
@@ -302,13 +300,13 @@ def dataloader_workers(opt) -> int:
           + sum(p['kwargs']['dataloader_kwargs']['num_workers'] for p in opt.val_loader_params))
 
 
-def test_one_hopper_job_asks_for_more_host_memory_than_its_workers_were_measured_to_use_and_two_fit_one_node():
-  opt = parsed_options(HOPPER_CONFIG)
+def test_one_hopper_job_asks_for_the_host_memory_a_run_was_measured_to_use_with_headroom_and_no_more():
   mem = sbatch_options(HOPPER_JOB)['--mem']
-  per_worker = HOST_PEAK_GIB[opt.clip_length] / WORKERS_IN_73S_RUNS
 
   assert mem.endswith('G')
-  assert int(mem[:-1]) >= HOST_HEADROOM * GPUS_PER_RUN * dataloader_workers(opt) * per_worker
+  # headroom for a 5-day run's workers touching more of the training process's pages than 8 steps did, but no
+  # request so large that it keeps a job from starting
+  assert HOST_HEADROOM * HOST_PEAK_2GPU_GIB <= int(mem[:-1]) <= 2 * HOST_PEAK_2GPU_GIB
   # two runs of 2 GPUs share a node of 4
   assert (A100_80GB_PER_NODE // GPUS_PER_RUN) * int(mem[:-1]) <= A100_80GB_NODE_GIB
 
@@ -320,21 +318,22 @@ def test_one_hopper_job_has_a_cpu_for_each_training_process_and_each_of_its_work
 
 
 def test_validation_loads_clips_with_one_worker_per_set_on_hopper():
-  # a validation clip takes minutes on the GPU (270 s at 40 on an A100), so one worker per set keeps up
+  # a validation clip takes minutes on the GPU (383-415 s at 40 on 2 A100 80GB), so one worker per set keeps up
   for val in parsed_options(HOPPER_CONFIG).val_loader_params:
     assert val['kwargs']['dataloader_kwargs']['num_workers'] == 1
 
 
-# The step budget (#82). Estimates until the 2-GPU check job measures them: #73's training step at clip 40 on one A100
-# 80GB (71 s; a data-parallel step on 2 cards is taken to cost the same, since only the small temporal weights are
-# synchronised) and a validation clip (270 s). Validation is split over the GPUs: each process scores max_val_steps
-# clips of each set, at the same time as the other.
-STEP_S, VALIDATION_CLIP_S = 71, 270
-STARTUP_S = 10 * 60  # environment, data index, gsplat build on a new card type, the first step's warm-up (250 s)
+# The step budget (#82), from the 2-GPU check job 4357202 (2 A100 80GB, clip 40, steps 2-8): a training step of the
+# temporal cell takes 71.4 s (the attention-off cells 48.5 s; the budget is set by the slowest cell, since all cells
+# share it), the same as #73's on one A100 80GB. Validating one clip of a set took 383-415 s on each GPU, loading the
+# clip included. Validation is split over the GPUs: each process scores max_val_steps clips of each set, at the same
+# time as the other. The temporal cell started training 7.5 min after torchrun, and its first step took 375 s.
+STEP_S, VALIDATION_CLIP_S = 71.4, 400
+STARTUP_S = 15 * 60  # environment, data index, model, the first step's warm-up
 JOB_S = 5 * 24 * 3600  # gpuq's limit: one job
 BUDGET_SHARE = 0.85  # slack for the estimates, checkpoint saves and slower nodes
 VALIDATION_POINTS = 15  # at least this many points on each validation curve
-CLIPS_PER_VALIDATION_SET = 10  # per pass, as #72 chose: 45 min per 10 clips on one A100
+CLIPS_PER_VALIDATION_SET = 10  # per pass, as #72 chose
 
 
 def run_seconds(opt) -> float:

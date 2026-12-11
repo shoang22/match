@@ -26,13 +26,20 @@
 # GPUs and step budget (#82). Each run trains data parallel on 2 A100 80GB (scripts/hopper/train_temporal_match_multiface.sbatch):
 # 2 clips per step, one per GPU. H100s were not used: contrib-H100 jobs waited days on priority, and their step time
 # was never measured. Hopper allows 8 A100 80GB per user, so the 2x2's four runs fit at once.
-#   - Workers: 4 training and 1 per validation set per GPU, 12 in the job, against #73's 10 on one GPU; the job asks
-#     for 240G so that two runs share a node (488 GiB for 4 cards).
+# Measured with scripts/hopper/check_multiface_training_2gpu.sbatch (job 4357202, 8 steps of each cell, 1 validation
+# clip per set and GPU, workers as below):
+#   cell                              step (2-8)   first step   training peak      validation clip    validation peak
+#   temporal                          71.4 s       375 s        68.0 / 72.7 GiB    392-402 s          62.8 / 69.9 GiB
+#   attention off, loss on            48.5 s       208 s        44.3 / 51.0 GiB    397-415 s          62.6 / 69.9 GiB
+#   attention off, loss off           48.4 s       204 s        44.3 / 50.9 GiB    383-406 s          62.6 / 69.3 GiB
+# (peaks allocated / reserved per GPU; nvidia-smi showed 74.2 GB per card). Host memory peaked at 81.5 GB.
+#   - Workers: 4 training and 1 per validation set per GPU. The job asks for 128G, 1.57x the measured peak, so two runs
+#     can share a node (488 GiB for 4 cards).
 #   - Validation: each GPU scores max_val_steps = 5 clips of each set, so a pass scores 10 clips per set, as #72 chose,
-#     in about 2 x 5 x 270 s = 45 min.
-#   - Budget, from #73's single-A100 timings until the 2-GPU check job (scripts/hopper/check_multiface_training_2gpu.sbatch)
-#     measures the real ones: 4,250 steps x 71 s = 83.8 h, plus 17 validation passes x 45 min = 12.8 h, plus about 10 min
-#     of startup: 96.7 h, 81% of gpuq's 5 days. 8,500 clips, about 2.8 passes over the 3,033 training clips of 40.
+#     in at most 2 x 5 x 400 s = 67 min.
+#   - Budget, set by the slowest cell (all four share it): 4,000 steps x 71.4 s = 79.3 h, plus 16 validation passes x
+#     67 min = 17.8 h, plus 15 min of startup: 97.4 h, 81% of gpuq's 5 days. The attention-off cells finish in about
+#     72 h. 8,000 clips, about 2.6 passes over the 3,033 training clips of 40.
 #   - A checkpoint at every validated step (every 250 steps, about 5 h), for choosing checkpoints on held-out validation;
 #     gpuq does not preempt, and a resubmission resumes from the latest one.
 
@@ -43,7 +50,7 @@ NUM_WORKERS = 4  # per GPU
 VAL_NUM_WORKERS = 1  # per validation set and GPU: a clip takes minutes on the GPU
 
 Options:
-  max_train_steps = 4_250
+  max_train_steps = 4_000
   eval_freq = 250
   save_freq = 250
   max_val_steps = 5  # clips per validation set and GPU

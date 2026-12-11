@@ -11,16 +11,15 @@
 # 1 clip of each validation set per GPU and saves one checkpoint at step 8, into
 # experiments/match/check_2gpu_<cell>_<job id>. A cell that fails doesn't stop the others; the job then fails.
 # The job log has each step's duration and peak memory and each validation set's duration and peak memory. Host RAM:
-# sacct -j <job id> -o MaxRSS, the largest of the three cells.
-# Time: #73 measured a step at clip 40 at 71 s (the first 250 s) and a validation clip at 270 s on one A100, so one cell
-# is about 30 min with startup.
+# the peak in Slurm's end-of-job email (sacct's MaxRSS counts the workers' shared pages once per process).
+# Time: job 4357202 took 1:25 for the three cells (29, 24 and 24 min).
 #SBATCH --job-name=match-check-2gpu
 #SBATCH --partition=gpuq
 #SBATCH --qos=gpu
 #SBATCH --gres=gpu:A100.80gb:2
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=240G
-#SBATCH --time=02:30:00
+#SBATCH --mem=128G
+#SBATCH --time=02:00:00
 set -o pipefail
 
 steps=8

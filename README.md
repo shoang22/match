@@ -385,13 +385,22 @@ sbatch scripts/hopper/train_temporal_match_multiface.sbatch configs/match/train_
 Arguments after the config go to `scripts/match/train_match.py`, e.g. `--gin_bindings "NAME = '<run>'"`. The job links `data/`, `assets/` and `experiments/` from `$SCRATCH/match` into the checkout (from `$HOPPER_OUT` under `hop submit`), so the configs' paths resolve there and checkpoints go to `$SCRATCH/match/experiments/match/<NAME>`. `gpuq` ends a job after 5 days, and a run's step budget fits one job. Submitting again resumes the run from its latest checkpoint, saved every 250 steps.
 
 **GPUs and step budget (#82).** Each run trains on 2 A100 80GB with one training process per GPU and one clip per GPU, so 2 clips per step. Hopper allows 8 A100 80GB per user, so the 2x2's four runs fit at once and use all of them; an eval job on an A100 80GB then waits for a run to end. H100s (`contrib-H100`) were not used: jobs there waited days on priority, and their step time was never measured. In `configs/match/train_temporal_match_multiface_hopper.gin`:
-- `max_train_steps = 4_250`: 4,250 steps at #73's 71 s per step on one A100 80GB is 83.8 h. Add 17 validation passes of 45 min and about 10 min of startup, and a run takes 96.7 h, 81% of the 5 days. That is 8,500 clips, about 2.8 passes over the 3,033 training clips of 40 frames. The 71 s is an estimate until the 2-GPU check below measures a data-parallel step; with only the temporal weights synchronised it should cost about the same.
-- `eval_freq = 250`, 17 points per validation curve. Validation is split over the GPUs: each scores `max_val_steps = 5` clips of each set, so a pass scores 10 clips per set, the count #72 chose.
+- Measured by the 2-GPU check job 4357202 (8 steps of each cell at clip 40):
+
+  | cell | step | training peak (allocated / reserved) | validation clip | validation peak |
+  |---|---|---|---|---|
+  | temporal | 71.4 s | 68.0 / 72.7 GiB | 392-402 s | 62.8 / 69.9 GiB |
+  | attention off, loss on | 48.5 s | 44.3 / 51.0 GiB | 397-415 s | 62.6 / 69.9 GiB |
+  | attention off, loss off | 48.4 s | 44.3 / 50.9 GiB | 383-406 s | 62.6 / 69.3 GiB |
+
+  A data-parallel step costs what #73 measured for one A100 80GB. The job's host memory peaked at 81.5 GB.
+- `max_train_steps = 4_000`, set by the slowest cell, since all four share it: 4,000 steps at 71.4 s is 79.3 h. Add 16 validation passes of at most 67 min and about 15 min of startup, and a temporal run takes 97.4 h, 81% of the 5 days. The attention-off cells take about 72 h. That is 8,000 clips, about 2.6 passes over the 3,033 training clips of 40 frames.
+- `eval_freq = 250`, 16 points per validation curve. Validation is split over the GPUs: each scores `max_val_steps = 5` clips of each set, so a pass scores 10 clips per set, the count #72 chose.
 - `save_freq = 250`: a checkpoint at every validated step, since checkpoints are chosen on held-out validation. A resubmission after a failure loses at most about 5 h. `gpuq` does not preempt.
-- `NUM_WORKERS = 4` training workers and `VAL_NUM_WORKERS = 1` per validation set, per GPU, so 12 in the job against #73's 10 on one GPU. Host memory is taken to grow with the worker count (147 GiB / 10 per worker), and the job asks for 240G and 16 CPUs, so two runs share a node.
+- `NUM_WORKERS = 4` training workers and `VAL_NUM_WORKERS = 1` per validation set, per GPU. The job asks for 16 CPUs and 128G, 1.57 times the measured peak, so two runs can share a node.
 `tests/test_multiface_training_configs.py` checks the budget, the validation schedule, the GPU request and the host-memory request against these numbers.
 
-**Check before the full runs.** `scripts/hopper/check_multiface_training_2gpu.sbatch` runs 8 steps of each cell on the full runs' GPUs and setup: the temporal cell, then the two attention-off cells. Each validates 1 clip per set per GPU and saves one checkpoint, into `experiments/match/check_2gpu_<cell>_<job id>`. The job log prints each step's duration and peak GPU memory and each validation set's duration and peak memory; `sacct -j <job id> -o MaxRSS` gives host RAM. Update the step time in the config's header and the tests from it.
+**Check before the full runs.** `scripts/hopper/check_multiface_training_2gpu.sbatch` runs 8 steps of each cell on the full runs' GPUs and setup: the temporal cell, then the two attention-off cells (about 1.5 h). Each validates 1 clip per set per GPU and saves one checkpoint, into `experiments/match/check_2gpu_<cell>_<job id>`. The job log prints each step's duration and peak GPU memory and each validation set's duration and peak memory; Slurm's end-of-job email gives the job's host memory peak; `sacct`'s MaxRSS counts the memory the DataLoader workers share with their training process once per process (231 GiB against 81.5 GB for job 4357202). If the step time changes, update the config's header, its budget and the tests' `STEP_S` together.
 
 **Measured clip length.** `gpuq` has A100 80GB cards (`A100.80gb`, 4 per node on 10 nodes) and A100 40GB cards (`A100.40gb`, 8 per node on 2 nodes). Short runs of the smoke config on one A100 80GB (6 steps and one validation clip each) measured the peak allocated memory that training logs (`Resources/GPU/peak_allocated(GB)`):
 
