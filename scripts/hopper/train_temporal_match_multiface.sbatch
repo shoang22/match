@@ -28,20 +28,49 @@ source "$HOME/miniforge/bin/activate" match || { echo "could not activate the ma
 set -eo pipefail
 
 root=${HOPPER_OUT:-${SCRATCH:-/scratch/$USER}/match}
+# `hop submit` runs every job of a commit in one worktree: a job that loses the race to link finds the link made (#83)
 for d in data assets experiments; do
   mkdir -p "$root/$d"
-  [ -e "$d" ] || ln -s "$root/$d" "$d"
+  [ -e "$d" ] || ln -s "$root/$d" "$d" 2>/dev/null || true
+  [ "$(readlink -f "$d")" = "$(readlink -f "$root/$d")" ] || { echo "$d is not a link to $root/$d" >&2; exit 1; }
 done
+# A temp dir of this job's own on the node's local disk (else tmpfs), removed at exit, as the eval job has (#83).
+# MatchRunner stages the pretrained model and each checkpoint in $TMPDIR/<NAME>, and multiprocessing keeps its files
+# in $TMPDIR. The inherited TMPDIR is on NFS and shared by every job: eval jobs there died of SIGBUS at exit (#83).
+private_tmp() {
+  local base
+  for base in /tmp /dev/shm; do
+    [ -d "$base" ] && [ -w "$base" ] || continue
+    case $(stat -f -c %T "$base" 2>/dev/null) in nfs*|lustre|gpfs|fuse*|'') continue ;; esac
+    mktemp -d "$base/match-train-${SLURM_JOB_ID:-$$}.XXXXXX" && return
+  done
+  mktemp -d  # no local disk: a private folder in the inherited TMPDIR
+}
+TMPDIR=$(private_tmp)
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
+echo "temp dir $TMPDIR ($(stat -f -c %T "$TMPDIR")); free: $(df -h --output=avail "$TMPDIR" | tail -n 1 | tr -d ' ')"
 # GPU nodes have no git: `hop submit` passes the commit it checked out as HOPPER_SHA.
 echo "commit ${HOPPER_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)} on $(hostname), data in $root"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-# gsplat compiles its CUDA extension on first use for the card it finds (A100 sm_80, H100 sm_90), so each kind of card
-# gets its own build folder.
+# gsplat builds its CUDA kernels on first use, one build per GPU architecture (A100 sm_80, H100 sm_90). Every import
+# runs ninja over that build, which rebuilds it when the CUDA headers it depends on look newer, as they can on another
+# node. In the shared build on NFS such a rebuild replaced the library under running jobs: they died of SIGBUS at exit,
+# and one rebuilding at the same time stopped at 'Stale file handle' (#83). So each job works on its own copy of the
+# shared build, in its temp dir, and never writes the shared one; a rebuild (~3 min) stays in the job. The copy leaves
+# out lock files, which torch would wait on.
 cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1)
-export TORCH_EXTENSIONS_DIR="$HOME/.cache/torch_extensions/sm_${cap//./}"
+shared_build="$HOME/.cache/torch_extensions/sm_${cap//./}"
+export TORCH_EXTENSIONS_DIR="$TMPDIR/torch_extensions"
+mkdir -p "$TORCH_EXTENSIONS_DIR"
+if [ -d "$shared_build" ]; then
+  cp -a "$shared_build/." "$TORCH_EXTENSIONS_DIR/"
+  find "$TORCH_EXTENSIONS_DIR" -name lock -type f -delete
+fi
+echo "gsplat build: a copy of $shared_build in $TORCH_EXTENSIONS_DIR"
 
-# gsplat's first import compiles its extension, deleting the build lock first: build it here, once, so that the training
-# processes don't compile into the same folder at the same time.
+# gsplat's first import builds it if needed, deleting the build lock first: build the job's copy here, once, so that
+# the training processes, which all load that copy, don't compile into it at the same time.
 python -c 'import gsplat.cuda._backend'
 
 config=${1:-configs/match/train_temporal_match_multiface_hopper.gin}

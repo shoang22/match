@@ -34,9 +34,18 @@ def run_job(tmp_path):
   executable(home / 'env/bin/torchrun',
              '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/torchrun_args"\necho "$TORCH_EXTENSIONS_DIR" > "$HOME/extensions_dir"\n'
              'printf "%s\\037" "$@" >> "$HOME/torchrun_calls"\necho >> "$HOME/torchrun_calls"\n'
-             'echo "torchrun" >> "$HOME/calls"\n')
-  # python: records the calls the job makes before training (e.g. building gsplat's extension), in order with torchrun's
-  executable(home / 'env/bin/python', '#!/bin/sh\necho "python $*" >> "$HOME/calls"\n')
+             'echo "torchrun" >> "$HOME/calls"\n'
+             # the temp dir the training processes get, and the gsplat build they load
+             '{ echo "${TMPDIR:-unset}"; [ -d "${TMPDIR:-/nonexistent}" ] && echo exists || echo missing; } > "$HOME/tmpdir"\n'
+             'cat "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda/gsplat_cuda.so" > "$HOME/gsplat_seen" 2>/dev/null\n'
+             'ls "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda" > "$HOME/gsplat_files" 2>/dev/null; true\n')
+  # python: records the calls the job makes before training (e.g. building gsplat's extension), in order with torchrun's.
+  # With GSPLAT_REBUILDS set it rebuilds gsplat in the build folder it is given, as ninja does when it judges a build
+  # stale (CUDA headers that look newer on another node)
+  executable(home / 'env/bin/python', '#!/bin/sh\necho "python $*" >> "$HOME/calls"\n'
+             'echo "$TORCH_EXTENSIONS_DIR" > "$HOME/build_dir"\n'
+             'if [ -n "$GSPLAT_REBUILDS" ]; then mkdir -p "$TORCH_EXTENSIONS_DIR/gsplat_cuda"; '
+             'echo rebuilt > "$TORCH_EXTENSIONS_DIR/gsplat_cuda/gsplat_cuda.so"; fi\n')
   # like the real one: `--query-gpu=compute_cap` answers the card's compute capability
   executable(home / 'env/bin/nvidia-smi', '#!/bin/sh\ncase "$*" in *compute_cap*) echo "${GPU_CAP:-8.0}";; '
              '*) echo "NVIDIA A100-SXM4-80GB";; esac\n')
@@ -94,17 +103,73 @@ def test_the_job_records_the_commit_hop_submitted_where_git_is_missing(run_job):
   assert 'git' not in result.stderr
 
 
+def shared_gsplat_build(tmp_path, arch='sm_80'):
+  so = tmp_path / f'home/.cache/torch_extensions/{arch}/gsplat_cuda/gsplat_cuda.so'
+  so.parent.mkdir(parents=True)
+  so.write_text(f'built for {arch}')
+  return so
+
+
 @pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
 @pytest.mark.parametrize('gpu_cap', ['8.0', '9.0'], ids=['A100', 'H100'])
-def test_the_job_builds_cuda_extensions_for_the_card_it_runs_on(run_job, tmp_path, gpu_cap):
-  # gsplat compiles its extension on first use into TORCH_EXTENSIONS_DIR for the card it finds; one built on an A100
-  # (sm_80) must not be the one an H100 (sm_90) job loads
+def test_the_job_starts_from_the_shared_gsplat_build_of_its_gpu_architecture(run_job, tmp_path, gpu_cap):
+  # gsplat compiles its CUDA kernels on first use (~3 min); an A100 build would not load on an H100
+  shared_gsplat_build(tmp_path, 'sm_80')
+  shared_gsplat_build(tmp_path, 'sm_90')
+
   result, _ = run_job(GPU_CAP=gpu_cap)
 
   assert result.returncode == 0, result.stderr
-  extensions_dir = (tmp_path / 'home/extensions_dir').read_text().strip()
-  assert extensions_dir.startswith(str(tmp_path / 'home'))
-  assert extensions_dir.endswith(f'sm_{gpu_cap.replace(".", "")}')
+  assert (tmp_path / 'home/gsplat_seen').read_text() == f'built for sm_{gpu_cap.replace(".", "")}'
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_a_gsplat_rebuild_in_one_job_leaves_the_shared_build_alone_and_reaches_all_its_training_processes(
+    run_job, tmp_path):
+  # ninja rebuilt the shared NFS build while other jobs had its library loaded: they died of SIGBUS at exit and a
+  # concurrent build stopped at 'Stale file handle' (#83). A 5-day run must not be one of them, and both of its
+  # processes must load the build the job made before starting them
+  so = shared_gsplat_build(tmp_path)
+
+  result, _ = run_job(SLURM_GPUS_ON_NODE='2', GSPLAT_REBUILDS='1')
+
+  assert result.returncode == 0, result.stderr
+  assert so.read_text() == 'built for sm_80'
+  assert (tmp_path / 'home/gsplat_seen').read_text().strip() == 'rebuilt'
+  extensions_dir = Path((tmp_path / 'home/extensions_dir').read_text().strip())
+  assert extensions_dir == Path((tmp_path / 'home/build_dir').read_text().strip())
+  assert Path((tmp_path / 'home/tmpdir').read_text().split()[0]) in extensions_dir.parents
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_the_job_leaves_behind_a_build_lock_another_job_holds_in_the_shared_build(run_job, tmp_path):
+  # torch waits for as long as a build folder holds a lock file
+  so = shared_gsplat_build(tmp_path)
+  (so.parent / 'lock').write_text('')
+
+  result, _ = run_job()
+
+  assert result.returncode == 0, result.stderr
+  assert (tmp_path / 'home/gsplat_files').read_text().split() == ['gsplat_cuda.so']
+  assert (so.parent / 'lock').exists()
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_each_job_trains_in_a_temp_dir_of_its_own_and_removes_it(run_job, tmp_path):
+  # MatchRunner stages the pretrained model and checkpoints in $TMPDIR/<NAME>; the inherited TMPDIR is shared NFS (#83)
+  shared = tmp_path / 'shared_tmp'
+  shared.mkdir()
+  seen = []
+  for _ in range(2):
+    result, _ = run_job(TMPDIR=str(shared))
+    assert result.returncode == 0, result.stderr
+    tmpdir, state = (tmp_path / 'home/tmpdir').read_text().split()
+    assert state == 'exists'
+    seen.append(tmpdir)
+
+  assert len(set(seen)) == 2
+  assert str(shared) not in seen
+  assert not any(Path(t).exists() for t in seen)
 
 
 @pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
@@ -183,3 +248,28 @@ def test_the_check_job_still_checks_the_other_cells_when_one_fails(run_job, tmp_
 
   assert result.returncode != 0
   assert len(torchrun_calls(tmp_path)) == len(CELLS)
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_the_job_trains_when_another_job_links_data_at_the_same_moment(run_job, tmp_path):
+  # jobs of one commit share hop's worktree; one that loses the race finds the link made (#83, job 4357197_1)
+  executable(tmp_path / 'home/env/bin/ln',
+             '#!/bin/sh\n/bin/ln "$@" && echo "ln: failed to create symbolic link: File exists" >&2\nexit 1\n')
+
+  result, torchrun_args = run_job()
+
+  assert result.returncode == 0, result.stderr
+  assert torchrun_args is not None
+  assert (tmp_path / 'checkout/data').resolve() == tmp_path / 'scratch/data'
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_the_check_job_never_rebuilds_the_shared_gsplat_build(run_job, tmp_path):
+  # each cell runs through the training job, so each works on a copy of its own (#83)
+  so = shared_gsplat_build(tmp_path)
+
+  result, _ = run_job(job=CHECK_JOB, SLURM_JOB_ID='4400004', SLURM_GPUS_ON_NODE='2', GSPLAT_REBUILDS='1')
+
+  assert result.returncode == 0, result.stderr
+  assert len(torchrun_calls(tmp_path)) == len(CELLS)
+  assert so.read_text() == 'built for sm_80'

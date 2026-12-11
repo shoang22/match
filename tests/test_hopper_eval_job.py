@@ -45,7 +45,12 @@ def run_job(tmp_path):
     executable(home / 'env/bin/torchrun',
                '#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/torchrun_args"\necho "--" >> "$HOME/torchrun_args"\n'
                'echo "${PYTORCH_CUDA_ALLOC_CONF:-unset}" >> "$HOME/alloc_conf"\n'
-               'echo "${TORCH_EXTENSIONS_DIR:-unset}" > "$HOME/extensions_dir"\n')
+               'echo "${TORCH_EXTENSIONS_DIR:-unset}" > "$HOME/extensions_dir"\n'
+               '{ echo "${TMPDIR:-unset}"; [ -d "${TMPDIR:-/nonexistent}" ] && echo exists || echo missing; } > "$HOME/tmpdir"\n'
+               # what gsplat finds in its build folder, and a rebuild of it, as ninja does when it judges the build stale
+               'cat "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda/gsplat_cuda.so" > "$HOME/gsplat_seen" 2>/dev/null\n'
+               'ls "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda" > "$HOME/gsplat_files" 2>/dev/null\n'
+               'echo rebuilt > "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda/gsplat_cuda.so" 2>/dev/null; true\n')
     executable(home / 'env/bin/nvidia-smi',
                '#!/bin/sh\ncase "$*" in *compute_cap*) echo 8.0 ;; *) echo "NVIDIA A100-SXM4-80GB" ;; esac\n')
     executable(home / 'env/bin/ffmpeg', '#!/bin/sh\n')
@@ -121,13 +126,36 @@ def test_the_job_links_data_assets_and_experiments_from_scratch(run_job, tmp_pat
         assert (tmp_path / 'checkout' / d).resolve() == tmp_path / 'scratch' / d
 
 
-def test_the_job_builds_gsplat_per_gpu_architecture_as_the_training_job_does(run_job, tmp_path):
-    # gsplat compiles its CUDA kernels on first use; an A100 build in a cache an H100 job shares would not load there
+def shared_gsplat_build(tmp_path, arch='sm_80'):
+    so = tmp_path / f'home/.cache/torch_extensions/{arch}/gsplat_cuda/gsplat_cuda.so'
+    so.parent.mkdir(parents=True)
+    so.write_text(f'built for {arch}')
+    return so
+
+
+def test_the_job_starts_from_the_shared_gsplat_build_of_its_gpu_architecture(run_job, tmp_path):
+    # gsplat compiles its CUDA kernels on first use (~3 min); an A100 build would not load on an H100
+    shared_gsplat_build(tmp_path, 'sm_80')
+    shared_gsplat_build(tmp_path, 'sm_90')
+
     result, _, _ = run_job(JOB, EVAL_8870559)
 
     assert result.returncode == 0, result.stderr
-    extensions_dir = (tmp_path / 'home/extensions_dir').read_text().strip()
-    assert extensions_dir == str(tmp_path / 'home/.cache/torch_extensions/sm_80')
+    assert (tmp_path / 'home/gsplat_seen').read_text() == 'built for sm_80'
+
+
+def test_a_gsplat_rebuild_in_one_job_leaves_the_shared_build_alone(run_job, tmp_path):
+    # ninja rebuilt the shared NFS build while other jobs had its library loaded: they died of SIGBUS at exit (4357200,
+    # 4357201, 4357199) and a concurrent build stopped at 'Stale file handle' (4357304, #83)
+    so = shared_gsplat_build(tmp_path)
+
+    result, _, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert so.read_text() == 'built for sm_80'
+    extensions_dir = Path((tmp_path / 'home/extensions_dir').read_text().strip())
+    tmpdir = Path((tmp_path / 'home/tmpdir').read_text().split()[0])
+    assert tmpdir in extensions_dir.parents
 
 
 FFMPEG_MODULES = ['ffmpeg/4.4.1-3l', 'ffmpeg/4.2.2-ey', 'ffmpeg/4.2.2-s3']  # Hopper's, newest first
@@ -266,9 +294,9 @@ def test_the_cost_job_runs_on_one_a100_80_gb_card():
 
 def test_the_cost_job_writes_to_folders_no_earlier_submission_used(run_job):
     # 4353590 and 4354391 (cancelled) were submitted with the first, 4356701 (contrib-H100, cancelled) with the
-    # second; any of them may have started before it was cancelled
+    # second, 4357197 (block wrote every output, then SIGBUS at exit, #83) with the third
     earlier = {f'experiments/match/eval_sequence/ticket79_temporal_init_clip40_{mode}_8870559{suffix}'
-               for mode in ('block', 'sliding') for suffix in ('', '_run2')}
+               for mode in ('block', 'sliding') for suffix in ('', '_run2', '_a100')}
     out_dirs = set()
     for task in (0, 1):
         _, bindings, _ = cost_task(run_job, task)
@@ -384,9 +412,12 @@ def test_no_eval_job_runs_on_the_shelved_h100s(job):
 
 
 @pytest.mark.parametrize('job, earlier', [
-    # 4354540 / 4354541 (cancelled) and 4356704 / 4356705 (contrib-H100, cancelled) were submitted with these
-    (TCE049_BASELINE, ['ticket83_baseline_uv_res_1024', 'ticket83_baseline_uv_res_1024_run2']),
-    (TCE049_TEMPORAL, ['ticket83_temporal_init_clip40', 'ticket83_temporal_init_clip40_run2']),
+    # 4354540 / 4354541 (cancelled), 4356704 / 4356705 (contrib-H100, cancelled) and 4357198 / 4357201 (A100) were
+    # submitted with these
+    (TCE049_BASELINE, ['ticket83_baseline_uv_res_1024', 'ticket83_baseline_uv_res_1024_run2',
+                       'ticket83_baseline_uv_res_1024_a100']),
+    (TCE049_TEMPORAL, ['ticket83_temporal_init_clip40', 'ticket83_temporal_init_clip40_run2',
+                       'ticket83_temporal_init_clip40_a100']),
 ], ids=['baseline', 'temporal'])
 def test_the_tce049_jobs_write_to_folders_no_earlier_submission_used(run_job, job, earlier):
     _, bindings, _ = tce049_task(run_job, 0, job=job)
@@ -394,3 +425,60 @@ def test_the_tce049_jobs_write_to_folders_no_earlier_submission_used(run_job, jo
 
     assert folder.startswith('experiments/match/eval_sequence/')
     assert folder.removeprefix('experiments/match/eval_sequence/') not in earlier
+
+
+# --- jobs sharing one checkout (hop submit runs every job of a commit in the same worktree) ---
+
+# ln that loses a race: another job's task makes the link between this task's check and its ln
+LOSING_LN = '#!/bin/sh\n/bin/ln "$@" && echo "ln: failed to create symbolic link: File exists" >&2\nexit 1\n'
+
+
+def test_the_job_runs_when_another_task_links_data_at_the_same_moment(run_job, tmp_path):
+    # job 4357197_1 stopped after 6 s at "ln: failed to create symbolic link 'data': File exists"
+    executable(tmp_path / 'home/env/bin/ln', LOSING_LN)
+
+    result, calls, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    for d in ['data', 'assets', 'experiments']:
+        assert (tmp_path / 'checkout' / d).resolve() == tmp_path / 'scratch' / d
+
+
+def test_the_job_still_refuses_a_data_path_that_is_not_the_link_it_needs(run_job, tmp_path):
+    (tmp_path / 'checkout/data').write_text('not a link')
+
+    result, calls, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+def test_each_job_gets_its_own_temp_dir_and_removes_it(run_job, tmp_path):
+    # MatchRunner stages the pretrained checkpoint in $TMPDIR/<output folder name>: jobs evaluating the same segment
+    # into folders of the same name would share it, on NFS when TMPDIR is there (#83)
+    shared = tmp_path / 'shared_tmp'
+    shared.mkdir()
+    seen = []
+    for _ in range(2):
+        result, _, _ = run_job(JOB, EVAL_8870559, TMPDIR=str(shared))
+        assert result.returncode == 0, result.stderr
+        tmpdir, exists = (tmp_path / 'home/tmpdir').read_text().split()
+        assert exists == 'exists'
+        seen.append(tmpdir)
+
+    assert len(set(seen)) == 2
+    assert str(shared) not in seen
+    assert not any(Path(t).exists() for t in seen)
+
+
+def test_the_job_leaves_behind_a_build_lock_another_job_holds_in_the_shared_build(run_job, tmp_path):
+    # torch waits for as long as a build folder holds a lock file
+    so = shared_gsplat_build(tmp_path)
+    (so.parent / 'lock').write_text('')
+
+    result, _, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'home/gsplat_files').read_text().split() == ['gsplat_cuda.so']
+    assert (so.parent / 'lock').exists()

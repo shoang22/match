@@ -32,17 +32,50 @@ source "$HOME/miniforge/bin/activate" match || { echo "could not activate the ma
 set -eo pipefail
 
 root=${HOPPER_OUT:-${SCRATCH:-/scratch/$USER}/match}
+# `hop submit` runs every job of a commit in one worktree, so array tasks and jobs starting together link at the same
+# moment: a task that loses the race finds the link made (job 4357197_1 stopped at "ln: ... File exists", #83).
 for d in data assets experiments; do
   mkdir -p "$root/$d"
-  [ -e "$d" ] || ln -s "$root/$d" "$d"
+  [ -e "$d" ] || ln -s "$root/$d" "$d" 2>/dev/null || true
+  [ "$(readlink -f "$d")" = "$(readlink -f "$root/$d")" ] || { echo "$d is not a link to $root/$d" >&2; exit 1; }
 done
+# A temp dir of this job's own on the node's local disk (else tmpfs), removed at exit. MatchRunner stages the pretrained
+# checkpoint in $TMPDIR/<output folder name>, where safetensors maps it into memory, and multiprocessing keeps its files
+# in $TMPDIR. The inherited TMPDIR is on NFS (#79: '.nfs...' busy files at multiprocessing's cleanup) and is shared by
+# jobs evaluating the same segment into folders of the same name; both temporal evals of #83 (4357197_0, 4357201)
+# died of SIGBUS at exit after writing every output.
+private_tmp() {
+  local base
+  for base in /tmp /dev/shm; do
+    [ -d "$base" ] && [ -w "$base" ] || continue
+    case $(stat -f -c %T "$base" 2>/dev/null) in nfs*|lustre|gpfs|fuse*|'') continue ;; esac
+    mktemp -d "$base/match-eval-${SLURM_JOB_ID:-$$}.XXXXXX" && return
+  done
+  mktemp -d  # no local disk: a private folder in the inherited TMPDIR
+}
+TMPDIR=$(private_tmp)
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
+echo "temp dir $TMPDIR ($(stat -f -c %T "$TMPDIR")); free: $(df -h --output=avail "$TMPDIR" | tail -n 1 | tr -d ' ') there," \
+  "$(df -h --output=avail /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ') in /dev/shm"
 # GPU nodes have no git: `hop submit` passes the commit it checked out as HOPPER_SHA.
 echo "commit ${HOPPER_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)} on $(hostname), data in $root"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-# gsplat builds its CUDA kernels on first use: one build per GPU architecture (as the training job, #82), so A100 and
-# H100 jobs don't load each other's.
+# gsplat builds its CUDA kernels on first use, one build per GPU architecture (as the training job, #82). Every import
+# runs ninja over that build, which rebuilds it when the CUDA headers it depends on look newer, as they can on another
+# node. In the shared build on NFS, such a rebuild replaced the library under running jobs: they died of SIGBUS at exit
+# (4357199, 4357200, 4357201), and one rebuilding at the same time stopped at 'Stale file handle' (4357304, #83). So
+# each job works on its own copy of the shared build, in its temp dir, and never writes the shared one; a rebuild
+# (~3 min) stays in the job. The copy leaves out lock files, which torch would wait on.
 cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1)
-export TORCH_EXTENSIONS_DIR="$HOME/.cache/torch_extensions/sm_${cap//./}"
+shared_build="$HOME/.cache/torch_extensions/sm_${cap//./}"
+export TORCH_EXTENSIONS_DIR="$TMPDIR/torch_extensions"
+mkdir -p "$TORCH_EXTENSIONS_DIR"
+if [ -d "$shared_build" ]; then
+  cp -a "$shared_build/." "$TORCH_EXTENSIONS_DIR/"
+  find "$TORCH_EXTENSIONS_DIR" -name lock -type f -delete
+fi
+echo "gsplat build: a copy of $shared_build in $TORCH_EXTENSIONS_DIR"
 
 # Encode two frames as the eval's videos are encoded before any GPU work: job 4353589 scored every frame and then
 # failed at grid.mp4 (#79). Prints the encoder it used: the ffmpeg on PATH, else (printing why not) OpenCV's own
