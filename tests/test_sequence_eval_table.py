@@ -91,10 +91,10 @@ def test_the_table_has_a_header_and_a_row_per_run_with_empty_cells_for_missing_v
     lines = markdown_table(rows).splitlines()
 
     assert len(lines) == 4
-    assert lines[0].startswith('| sequence | frames | PSNR | SSIM | LPIPS |')
+    assert lines[0].startswith('| sequence | frames | texture filter sigma | PSNR | SSIM | LPIPS |')
     assert lines[1].startswith('|---|')
     cells = [c.strip() for c in lines[2].strip('|').split('|')]
-    assert cells[:5] == ['8870559 SEN_a_good_morrow_to_you_my_boy', '3', '12.50', '0.630', '0.340']
+    assert cells[:6] == ['8870559 SEN_a_good_morrow_to_you_my_boy', '3', '', '12.50', '0.630', '0.340']
     assert '0.0200 (0.0240)' in cells
     assert '4.25' in cells
     assert '4.25' not in [c.strip() for c in lines[3].strip('|').split('|')]
@@ -109,3 +109,10 @@ def test_the_command_line_prints_the_table_of_the_given_run_folders(tmp_path, ca
     main([str(tmp_path / 'a'), str(tmp_path / 'b')])
 
     assert len(capsys.readouterr().out.strip().splitlines()) == 4
+
+
+def test_a_row_names_the_texture_filter_sigma_of_a_filtered_run():
+    texture_filter = {'sigma': 2.0, 'radius_frames': 8, 'filtered': ['xyz', 'rgb', 'scale', 'opacity', 'rotation']}
+
+    assert run_row(metrics(texture_filter=texture_filter))['texture filter sigma'] == 2.0
+    assert run_row(metrics())['texture filter sigma'] is None  # plain per-frame MATCH

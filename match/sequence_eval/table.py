@@ -2,11 +2,12 @@
 
     python -m match.sequence_eval.table <run folder> [<run folder> ...]
 
-Columns: image quality on the held-out cameras (mean over cameras of each camera's mean over frames), the share of the
-mask the Gaussians don't cover and the PSNR where they do (metrics.ImageCoverage), the number of held-out views it
-could not score (blank frames, metrics.ImageMetrics), flicker and flow-aligned error of the
-prediction with the real footage's in brackets, geometric jitter (final), correspondence
-error on the face skin and its frame-to-frame motion error, and the run's wall time and peak allocated GPU memory.
+Columns: the texture filter's sigma in frames (empty for plain per-frame MATCH), image quality on the held-out
+cameras (mean over cameras of each camera's mean over frames), the share of the mask the Gaussians don't cover and the
+PSNR where they do (metrics.ImageCoverage), the number of held-out views it could not score (blank frames,
+metrics.ImageMetrics), flicker and flow-aligned error of the prediction with the real footage's in brackets, geometric
+jitter (final), correspondence error on the face skin and its frame-to-frame motion error, and the run's wall time and
+peak allocated GPU memory.
 A cell is empty where the run has no such section (no registered meshes, a flicker-only run, older code).
 """
 import argparse
@@ -14,7 +15,7 @@ import json
 import statistics
 from pathlib import Path
 
-COLUMNS = ['sequence', 'frames', 'PSNR', 'SSIM', 'LPIPS', 'uncovered', 'PSNR covered', 'unscored views',
+COLUMNS = ['sequence', 'frames', 'texture filter sigma', 'PSNR', 'SSIM', 'LPIPS', 'uncovered', 'PSNR covered', 'unscored views',
            'raw flicker (real)', 'flow-aligned error (real)', 'jitter mm', 'correspondence error, skin mm',
            'its motion error, skin mm', 'wall time min', 'peak GPU GiB']
 FORMATS = {'PSNR': '{:.2f}', 'SSIM': '{:.3f}', 'LPIPS': '{:.3f}', 'uncovered': '{:.1%}', 'PSNR covered': '{:.2f}',
@@ -36,6 +37,7 @@ def run_row(metrics: dict) -> dict:
     row = dict.fromkeys(COLUMNS)
     row['sequence'] = ' '.join([metrics['subject'], *metrics['segments']])
     row['frames'] = len(metrics['frames'])
+    row['texture filter sigma'] = _get(metrics, 'texture_filter', 'sigma')
     cameras = [c for c in metrics.get('heldout_cameras', []) if _get(metrics, 'summary', c) is not None]
     for column, key in [('PSNR', 'psnr'), ('SSIM', 'ssim'), ('LPIPS', 'lpips')]:
         if cameras:
