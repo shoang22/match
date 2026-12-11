@@ -320,6 +320,11 @@ The subset is 244 GB: metadata (`KRT` calibration, `frame_list.txt`), tracked me
 - **Cameras.** 15 per subject: the 12 that MATCH's camera-angle rule picks for `AVA_CAMERA_ANGLES`, in that order, then 3 for `extra_camera_angles` (`[10, 10]`, `[-30, 15]`, `[60, 0]`). The 3 extra cameras are the held-out cameras of the evaluation and spare render targets for training subjects. Camera directions are taken in Multiface's world frame, which is oriented like Ava-256's, from the subject's median head position (`head_center_mm`). `camera_angles` gives each camera's azimuth and elevation.
 - The release has no foreground masks. They come from Sapiens; see [Masks and segmentations](#masks-and-segmentations).
 
+The `multiface` dataset's training split drops the held-out subjects and its validation split keeps only them. It reads them from `assets/multiface/validation_ids.json`, which is not in git. To write it from `heldout_subjects`:
+```bash
+python scripts/data/write_multiface_validation_ids.py
+```
+
 Only the subjects, sequences and cameras listed in the subset file are on disk. A dataset should take its cameras and sequences from this file, not from `KRT` or `frame_list.txt`, which list all of them.
 
 The same command works on Hopper. Run it on the login node or in a CPU job, with `--dest` under `$SCRATCH`, since compute nodes may have no internet. Extracted files get the current time as their modification time, so the 90-day scratch purge counts from the download, not from the release's 2019-2021 dates.
@@ -356,7 +361,7 @@ python -m pytest -q tests/test_multiface_topology.py
 - Validation runs on clips of the held-out subjects' validation sentence, at the training clip length and stride, so checkpoints are chosen on clips like the training ones. The evaluation sentence is left out. Validation computes a clip's losses one frame at a time, as training does with gradient checkpointing.
 - `configs/match/train_temporal_match_multiface_temporal_loss.gin` adds the [trajectory smoothness loss](#temporal-trajectory-loss) for the 2x2 comparison (#42). Its weight, 2.5e-3, is 2.5x Ava-256's. At that weight the loss adds 0.11-0.12 per clip at initialization, as Ava-256's weight does on Ava-256 (0.08-0.14). At 30 fps, motion contributes little to the loss's terms; most of them is per-frame jitter, which does not shrink with the frame rate. So the terms are only about half Ava-256's, not 16x smaller. `configs/match/temporal_loss_multiface.gin` gives the measurements behind the weight.
 
-Inputs: the subset under `data/multiface`, the Sapiens masks and segmentations under `data/sapiens_masks/multiface` and `data/sapiens_segmentations/multiface/sapiens_1b` (#70), the TEMPEH predictions under `data/tempeh_predictions/multiface/subset_stride1/multiface` (#71), and `assets/multiface/validation_ids.json`.
+Inputs: the subset under `data/multiface`, the Sapiens masks and segmentations under `data/sapiens_masks/multiface` and `data/sapiens_segmentations/multiface/sapiens_1b` (#70), the TEMPEH predictions under `data/tempeh_predictions/multiface/subset_stride1/multiface` (#71), and `assets/multiface/validation_ids.json` (see [Fine-tuning subset](#fine-tuning-subset)).
 
 ### Multiface smoke test
 `configs/match/train_temporal_match_multiface_smoketest.gin` runs 4 clip steps of the fine-tune on clips of 4, then one validation pass and one checkpoint, on one GPU. It trains and validates on the smoke subject `002914589` (`smoke_test_subject` in the subset file), so it needs only that subject's images, masks, segmentations and TEMPEH predictions. It checks that the pipeline runs before a Hopper submission. It is not a real training run.

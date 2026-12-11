@@ -6,6 +6,8 @@ Multiface release layout (tests/synthetic_multiface.py), then uses only `len()` 
 import json
 import logging
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -302,6 +304,17 @@ def test_the_validation_ids_asset_lists_the_held_out_subjects_of_the_subset():
     with open('configs/data/multiface_subset.json') as f:
         subset = json.load(f)
     assert sorted(heldout) == sorted(subset['heldout_subjects'])
+
+
+def test_the_validation_ids_script_writes_the_held_out_subjects_of_the_subset_for_the_dataset(tmp_path):
+    from match.data.multiface_dataset import load_validation_ids
+    out = tmp_path / 'multiface' / 'validation_ids.json'
+
+    subprocess.run([sys.executable, 'scripts/data/write_multiface_validation_ids.py', '--out', str(out)], check=True)
+
+    with open('configs/data/multiface_subset.json') as f:
+        subset = json.load(f)
+    assert sorted(load_validation_ids(str(out))) == sorted(subset['heldout_subjects'])
 
 
 # --- missing files ---

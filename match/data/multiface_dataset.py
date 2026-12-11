@@ -77,7 +77,8 @@ def load_validation_ids(path: str = VALIDATION_IDS_PATH) -> List[str]:
     """The held-out subjects (a JSON list of subject ids)."""
     if not Path(path).is_file():
         raise FileNotFoundError(f'The Multiface validation-ids asset {path} is missing; it lists the held-out '
-                                f'subjects (`heldout_subjects` of configs/data/multiface_subset.json) as a JSON list.')
+                                f'subjects (`heldout_subjects` of configs/data/multiface_subset.json) as a JSON list. '
+                                f'Write it with scripts/data/write_multiface_validation_ids.py.')
     with open(path, 'r') as f:
         return [str(s) for s in json.load(f)]
 
