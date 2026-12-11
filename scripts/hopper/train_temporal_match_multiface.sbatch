@@ -22,7 +22,8 @@
 #SBATCH --mem=200G                # DataLoader workers hold whole clips: clips of 40 peaked at 147 GiB of host RAM
 #SBATCH --time=5-00:00:00
 
-source "$HOME/miniforge/bin/activate" && conda activate match
+# The env name as activate's one argument: sourced without one, it would see this script's arguments and refuse them.
+source "$HOME/miniforge/bin/activate" match || { echo "could not activate the match conda env" >&2; exit 1; }
 set -eo pipefail
 
 root=${HOPPER_OUT:-${SCRATCH:-/scratch/$USER}/match}
