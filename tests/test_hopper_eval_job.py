@@ -267,9 +267,9 @@ def test_the_cost_job_runs_on_one_a100_80_gb_card():
 
 def test_the_cost_job_writes_to_folders_no_earlier_submission_used(run_job):
     # 4353590 and 4354391 (cancelled) were submitted with the first, 4356701 (contrib-H100, cancelled) with the
-    # second; any of them may have started before it was cancelled
+    # second, 4357197 (block wrote every output, then SIGBUS at exit, #83) with the third
     earlier = {f'experiments/match/eval_sequence/ticket79_temporal_init_clip40_{mode}_8870559{suffix}'
-               for mode in ('block', 'sliding') for suffix in ('', '_run2')}
+               for mode in ('block', 'sliding') for suffix in ('', '_run2', '_a100')}
     out_dirs = set()
     for task in (0, 1):
         _, bindings, _ = cost_task(run_job, task)
@@ -385,9 +385,12 @@ def test_no_eval_job_runs_on_the_shelved_h100s(job):
 
 
 @pytest.mark.parametrize('job, earlier', [
-    # 4354540 / 4354541 (cancelled) and 4356704 / 4356705 (contrib-H100, cancelled) were submitted with these
-    (TCE049_BASELINE, ['ticket83_baseline_uv_res_1024', 'ticket83_baseline_uv_res_1024_run2']),
-    (TCE049_TEMPORAL, ['ticket83_temporal_init_clip40', 'ticket83_temporal_init_clip40_run2']),
+    # 4354540 / 4354541 (cancelled), 4356704 / 4356705 (contrib-H100, cancelled) and 4357198 / 4357201 (A100) were
+    # submitted with these
+    (TCE049_BASELINE, ['ticket83_baseline_uv_res_1024', 'ticket83_baseline_uv_res_1024_run2',
+                       'ticket83_baseline_uv_res_1024_a100']),
+    (TCE049_TEMPORAL, ['ticket83_temporal_init_clip40', 'ticket83_temporal_init_clip40_run2',
+                       'ticket83_temporal_init_clip40_a100']),
 ], ids=['baseline', 'temporal'])
 def test_the_tce049_jobs_write_to_folders_no_earlier_submission_used(run_job, job, earlier):
     _, bindings, _ = tce049_task(run_job, 0, job=job)
