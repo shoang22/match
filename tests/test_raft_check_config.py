@@ -51,7 +51,8 @@ def test_turned_on_it_scores_every_face_area_gated_on_skin_after_the_other_colle
     (check,) = raft_checks(collectors)
     assert check.areas == AREAS and check.gate_area == 'skin'
     assert check.frame_steps == (1, 2, 3)
-    assert collectors[:3] == [c for c in collectors if not isinstance(c, RaftAccuracyCheck)]
+    others = [c for c in collectors if not isinstance(c, RaftAccuracyCheck)]
+    assert collectors[:len(others)] == others
 
 
 def test_it_needs_heldout_cameras():
