@@ -337,9 +337,12 @@ def test_the_tce049_baseline_job_runs_pretrained_per_frame_match_on_every_tce049
         assert alloc == ['unset']  # as in the local runs it must reproduce
 
 
-def test_the_tce049_baseline_job_runs_on_a_whole_a100():
-    # not a MIG slice: MIG has no graphics contexts for the EGL rendering of the coarse-mesh and orbit panels
-    assert sbatch_option(TCE049_BASELINE, 'gres') in ('gpu:A100.40gb:1', 'gpu:A100.80gb:1')
+def test_the_tce049_baseline_job_runs_on_a_whole_card():
+    # not a MIG slice: MIG has no graphics contexts for the EGL rendering of the coarse-mesh and orbit panels.
+    # The A100 40GB, or whichever whole card the queue starts sooner (#83 moves jobs to the H100 when it does).
+    gres, partition = sbatch_option(TCE049_BASELINE, 'gres'), sbatch_option(TCE049_BASELINE, 'partition')
+    assert (partition, gres) in [('gpuq', 'gpu:A100.40gb:1'), ('gpuq', 'gpu:A100.80gb:1'),
+                                 ('contrib-H100', 'gpu:H100.80gb:1')]
 
 
 def test_the_tce049_temporal_job_runs_temporal_match_at_initialization_at_the_hopper_clip_length(run_job):
