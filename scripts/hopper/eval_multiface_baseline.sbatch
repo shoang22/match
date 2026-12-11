@@ -10,14 +10,16 @@
 #   task 3  training subject 002914589, SEN_boy_youre_stirrin_early_a_sleepy_voice_said (136 frames)
 # Per-frame MATCH peaks at 12.7 GiB allocated (8870559 on the 4090), so a full A100 40GB is enough. Not a MIG slice:
 # MIG has no graphics contexts, which the EGL rendering of the coarse-mesh and orbit panels needs. On the 4090 one
-# sequence takes about 9 min (8870559: 3.7 min of frames, 4.2 min of RAFT on the CPU for the temporal metrics).
+# sequence takes about 9 min (8870559: 3.7 min of frames, 4.2 min of RAFT on the CPU for the temporal metrics). On
+# Hopper's A100 40GB (dgx001, job 4353589) the frames took 7.8-12.1 min and the whole task 13-20 min before the video
+# encoding, so the limit leaves room for a slower node.
 #SBATCH --job-name=match-eval-baseline
 #SBATCH --partition=gpuq
 #SBATCH --qos=gpu
 #SBATCH --gres=gpu:A100.40gb:1
 #SBATCH --cpus-per-task=16        # RAFT for the temporal metrics runs on the CPU
 #SBATCH --mem=64G
-#SBATCH --time=00:30:00
+#SBATCH --time=00:45:00
 #SBATCH --array=0-3
 
 CONFIGS=(

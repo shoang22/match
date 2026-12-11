@@ -42,12 +42,15 @@ def run_job(tmp_path):
     executable(home / 'env/bin/nvidia-smi',
                '#!/bin/sh\ncase "$*" in *compute_cap*) echo 8.0 ;; *) echo "NVIDIA A100-SXM4-80GB" ;; esac\n')
     executable(home / 'env/bin/ffmpeg', '#!/bin/sh\n')
+    # the video-encoding check (scripts/hopper/check_video_encoding.py): records its call, exits $VIDEO_CHECK_EXIT
+    executable(home / 'env/bin/python',
+               '#!/bin/sh\necho "$@" >> "$HOME/python_calls"\nexit "${VIDEO_CHECK_EXIT:-0}"\n')
     (checkout / 'scripts').mkdir(parents=True)
     (checkout / 'scripts/hopper').symlink_to(HOPPER)
 
     def run(job, *args, **extra_env):
         env = {'HOME': str(home), 'HOPPER_OUT': str(tmp_path / 'scratch'), 'PATH': '/usr/bin:/bin', **extra_env}
-        for record in ['torchrun_args', 'alloc_conf']:  # from an earlier run in the same test
+        for record in ['torchrun_args', 'alloc_conf', 'python_calls']:  # from an earlier run in the same test
             (home / record).unlink(missing_ok=True)
         result = subprocess.run(['bash', str(job), *args], cwd=checkout, env=env, capture_output=True, text=True)
         calls, args_file = [], home / 'torchrun_args'
@@ -108,6 +111,22 @@ def test_the_job_builds_gsplat_per_gpu_architecture_as_the_training_job_does(run
     assert result.returncode == 0, result.stderr
     extensions_dir = (tmp_path / 'home/extensions_dir').read_text().strip()
     assert extensions_dir == str(tmp_path / 'home/.cache/torch_extensions/sm_80')
+
+
+def test_the_job_checks_that_ffmpeg_encodes_the_videos_before_the_eval(run_job, tmp_path):
+    result, calls, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'home/python_calls').read_text().split() == ['scripts/hopper/check_video_encoding.py']
+    assert len(calls) == 1
+
+
+def test_the_job_stops_before_the_eval_when_ffmpeg_cannot_encode_the_videos(run_job):
+    # job 4353589 found out only after 8-12 GPU-minutes per sequence
+    result, calls, _ = run_job(JOB, EVAL_8870559, VIDEO_CHECK_EXIT='1')
+
+    assert result.returncode != 0
+    assert calls == []
 
 
 def test_the_job_asks_for_one_80_gb_card(run_job):
