@@ -44,6 +44,15 @@ the UV maps, and the padding is outside the mask, so MATCH's white input backgro
 take white as their colour and the predicted head would fade wherever an input camera's image ends (the face's edge,
 the neck, the back of the head). The dataset therefore zeroes the UV maps where the camera has no image, which is how
 MATCH reads a view that doesn't see a texel. `drop_uv_in_padding=False` reads them as TEMPEH wrote them.
+
+Blank views (#89): some images of the release are all black (#81: 96 of the subset's 76,410 images, most in a
+sentence's last frames; on held-out 002645310 in runs of 8-10 frames mid-sentence). The camera saw nothing there, so
+the dataset treats such a view as a view that sees nothing, as it treats the zoom's padding: as an input, its UV map
+is zeroed (MATCH gives it no correspondence, and the texels take their colour from the other views); as a render
+target, its mask is empty and every pixel of `sg_parts` is labelled NOLOSS_SEGMENTATION_CLASS, so it is never scored.
+Frames and cameras stay as they are: no frame is skipped and no camera swapped. A view is blank when its image's mean
+brightness (`is_blank_image`) is below BLANK_IMAGE_MAX_MEAN. The masks can't tell: Sapiens labels about half of an
+all-black image as foreground (#81). `is_blank_view` answers for one view.
 """
 import json
 import logging
@@ -79,6 +88,9 @@ STUDIO_BACKGROUND_MAX_BRIGHTNESS = 0.1
 # v1 rig's 2048-row images. Dark hair is lit strand by strand, with darker gaps a few pixels wide between strands
 # (checked on the black-haired subjects 002757580, 002645310 and 5372021 in #76).
 STUDIO_BACKGROUND_MIN_RADIUS = 8 / 2048
+# A view is blank (all black) when its image's mean brightness, in the release's 8-bit values before the colour
+# correction, is below this (#79, #81). An all-black release image is 0 everywhere; a lit one is far above.
+BLANK_IMAGE_MAX_MEAN = 1.0
 
 
 def load_validation_ids(path: str = VALIDATION_IDS_PATH) -> List[str]:
@@ -89,6 +101,12 @@ def load_validation_ids(path: str = VALIDATION_IDS_PATH) -> List[str]:
                                 f'Write it with scripts/data/write_multiface_validation_ids.py.')
     with open(path, 'r') as f:
         return [str(s) for s in json.load(f)]
+
+
+def is_blank_image(pixels: np.ndarray) -> bool:
+    """True for an all-black image: `pixels` (any shape, 8-bit values as stored in the release) average below
+    BLANK_IMAGE_MAX_MEAN."""
+    return float(np.mean(pixels)) < BLANK_IMAGE_MAX_MEAN
 
 
 def studio_background(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -163,6 +181,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         self.remove_studio_background = remove_studio_background
         self.drop_uv_in_padding = drop_uv_in_padding
         self._last_view = {}
+        self._blank = {}  # (frame_id, camera_id) -> whether the view's image is blank, for every view read
         self.original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
         with open(SEGMENTATION_LABELS_PATH, 'r') as f:
             self.segmentation_labels = json.load(f)
@@ -405,10 +424,19 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         view = self._view(frame_id, camera_id)
         if 'image' not in view:
             with Image.open(self.image_path(frame_id, camera_id)) as img:
-                img = np.asarray(img.convert('RGB')).astype(np.float32) / 255
+                img = np.asarray(img.convert('RGB'))
+            self._blank[(frame_id, camera_id)] = is_blank_image(img)
+            img = img.astype(np.float32) / 255
             img = ava256_dataset.ava256_linear2srgb(img, dim=-1)
             view['image'] = np.clip(np.round(img * 255), 0, 255).astype(np.uint8)
         return view['image']
+
+    def is_blank_view(self, frame_id: str, camera_id: str) -> bool:
+        """Whether the view's image is all black (see the module docstring), read once per view."""
+        key = (frame_id, str(camera_id))
+        if key not in self._blank:
+            self._native_image(*key)
+        return self._blank[key]
 
     def load_image(self, frame_id: str, camera_id: str) -> np.ndarray:
         """HxWx3 uint8, colour-corrected and zoomed to Ava-256's focal length."""
@@ -446,9 +474,13 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
 
     def load_uv(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
         """TEMPEH's UV map (rendered with the zoomed camera, so not zoomed here), zeroed in the zoom's padding unless
-        the dataset keeps it there (`drop_uv_in_padding`)."""
+        the dataset keeps it there (`drop_uv_in_padding`); all zero for a blank view, which sees nothing."""
         uv = super().load_uv(frame_id, camera_id)
-        if uv is None or not self.drop_uv_in_padding:
+        if uv is None:
+            return uv
+        if self.is_blank_view(frame_id, camera_id):
+            return np.zeros_like(uv)
+        if not self.drop_uv_in_padding:
             return uv
         uv = np.array(uv)
         in_image = self._zoomed(np.ones((*uv.shape[:2], 1), np.uint8), camera_id, cv2.INTER_NEAREST)[..., 0]
@@ -460,14 +492,17 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
 
     def load_fg_mask(self, frame_id: str, camera_id: str) -> np.ndarray:
         """The foreground mask without the studio background it took in (unless the dataset keeps it), zoomed like
-        the image."""
+        the image; empty for a blank view."""
         mask = self._read_single_channel(self._mask_path(frame_id, camera_id))
+        if self.is_blank_view(frame_id, camera_id):
+            mask[:] = 0
         mask[self._studio_background(frame_id, camera_id, mask.shape)] = 0
         return self._zoomed_single_channel(mask, camera_id)
 
     def load_sg(self, frame_id: str, camera_id: str) -> Optional[np.ndarray]:
         """Sapiens part labels, zoomed like the image, with the zoom's padding and the studio background inside the
-        mask labelled NOLOSS_SEGMENTATION_CLASS so the image losses ignore them. Without a segmentation directory:
+        mask labelled NOLOSS_SEGMENTATION_CLASS so the image losses ignore them; a blank view is labelled so all over.
+        Without a segmentation directory:
         Background, with those pixels labelled, unless segmentations are required (then None, and the base class
         raises)."""
         noloss_label = self.segmentation_labels[NOLOSS_SEGMENTATION_CLASS]
@@ -478,6 +513,8 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         else:
             sg = self._read_single_channel(self._view_path(self.segmentation_dir, frame_id, camera_id))
         sg[self._studio_background(frame_id, camera_id, sg.shape)] = noloss_label
+        if self.is_blank_view(frame_id, camera_id):
+            sg[:] = noloss_label
         return self._zoomed_single_channel(sg, camera_id, border_value=noloss_label)
 
 
