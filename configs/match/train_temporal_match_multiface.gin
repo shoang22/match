@@ -1,0 +1,137 @@
+# Temporal MATCH fine-tuned on Multiface (#66, #72): the temporal sublayers of the pretrained MATCH model trained on 30 fps
+# Multiface clips, with the trajectory smoothness loss off. Single GPU as written.
+# PYOPENGL_PLATFORM=egl PYTHONPATH=$(pwd) PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/train_match.py --gin_configs configs/match/train_temporal_match_multiface.gin
+#
+# Everything but the data and the body-part loss masks is configs/match/train_temporal_match.gin: uv_res_1024 at 860k,
+# spatial weights and Sapiens frozen, gradient checkpointing, MATCH's learning rate, no geometry-only phase or LPIPS warmup.
+# Multiface has registered meshes, so the geometry losses stay on at the pretrained Ava-256 weights (1e-3).
+#
+# Data (configs/data/multiface_subset.json, fetched by scripts/data/download_multiface.py):
+#   - images, calibration, head poses and tracked meshes under data/multiface (#68)
+#   - Sapiens foreground masks and part segmentations (#70, configs/sapiens/segment_multiface.gin)
+#   - TEMPEH coarse meshes and UV maps at every frame (#71, configs/tempeh/save_predictions_multiface.yml)
+#   - the held-out subjects in assets/multiface/validation_ids.json (#69); assets/ is not in git
+#
+# The trajectory smoothness loss variant: configs/match/train_temporal_match_multiface_temporal_loss.gin. The smoke test:
+# configs/match/train_temporal_match_multiface_smoketest.gin. Give every run a new NAME: a run resumes its own checkpoints.
+
+include 'configs/match/train_temporal_match.gin'
+NAME = 'temporal_match_multiface'
+
+# Clips: CLIP_LENGTH consecutive frames at CLIP_STRIDE 1, i.e. 30 fps (Multiface frame IDs step by 3 on a 90 Hz clock), never
+# crossing a sequence. Train and validate at the same rate: the frame embeddings know slots, not time.
+# CLIP_LENGTH 4 fits the RTX 4090 (14.7 GiB); configs/match/train_temporal_match_multiface_hopper.gin sets the length
+# measured on a Hopper A100 80GB (#73).
+CLIP_LENGTH = 4
+CLIP_STRIDE = 1
+
+# Held-out subjects: never used for training. These are `heldout_subjects` of configs/data/multiface_subset.json and
+# assets/multiface/validation_ids.json, which the Multiface dataset's training=True split also drops; listing them here keeps
+# the split visible in the config and holds even if that file changes.
+HELDOUT_SUBJECTS = ['8870559', '5372021', '002645310']
+# The subset's training subjects. The two other capture folders under data/multiface (5067077, 002539136) hold metadata
+# only: their world frames are turned away from the face, so they are out of the subset.
+MULTIFACE_TRAIN_SUBJECTS = ['002914589', '6795937', '6674443', '2183941', '002643814', '7889059', '002757580', '002421669']
+# The held-out subjects' evaluation sentence (configs/data/multiface_subset.json `evaluation`), kept out of validation so
+# that checkpoints are not chosen on the sequence that evaluates them. Validation uses their other sentence.
+MULTIFACE_EVAL_SEQUENCE = 'SEN_a_good_morrow_to_you_my_boy'
+
+MULTIFACE_ROOT = 'data/multiface'
+MULTIFACE_MASK_DIR = 'data/sapiens_masks/multiface'
+MULTIFACE_SEGMENTATION_DIR = 'data/sapiens_segmentations/multiface/sapiens_1b'
+MULTIFACE_UV_DIR = 'data/tempeh_predictions/multiface/subset_stride1/multiface'
+
+Options:
+  # The pretrained model's body-part loss masks (config_0.gin), which train_temporal_match.gin turns off for lack of
+  # stride-1 Ava-256 segmentations. Multiface has Sapiens segmentations at every frame (#70), and its dataset labels the
+  # padding of its zoom to Ava-256's focal length and the studio background inside the masks (#76) 'Torso'
+  # (multiface_dataset.NOLOSS_SEGMENTATION_CLASS): without 'Torso' here those pixels would be trained as background.
+  noloss_masks = [
+    "Left_Foot",
+    "Left_Hand",
+    "Left_Lower_Arm",
+    "Left_Lower_Leg",
+    "Left_Shoe",
+    "Left_Sock",
+    "Left_Upper_Arm",
+    "Left_Upper_Leg",
+    "Lower_Clothing",
+    "Right_Foot",
+    "Right_Hand",
+    "Right_Lower_Arm",
+    "Right_Lower_Leg",
+    "Right_Shoe",
+    "Right_Sock",
+    "Right_Upper_Arm",
+    "Right_Upper_Leg",
+    "Torso",
+    "Upper_Clothing",
+  ]
+
+  train_loader_params = {
+    'cls': 'multiface',
+    'kwargs': {
+      'dataloader_kwargs': {
+        'batch_size': %BATCH_SIZE,
+        'num_workers': %NUM_WORKERS,
+        'persistent_workers': True,
+      },
+      'dataset_kwargs': {
+        'root_path': %MULTIFACE_ROOT,
+        'mask_directory': %MULTIFACE_MASK_DIR,
+        'sapiens_segmentation_directory': %MULTIFACE_SEGMENTATION_DIR,
+        'require_segmentation': True,
+        'uv_directory': %MULTIFACE_UV_DIR,
+        'coarse_mesh_directory': %MULTIFACE_UV_DIR,
+        'height': %AVA_HEIGHT,
+        'width': %AVA_WIDTH,
+        'camera_angles': %AVA_CAMERA_ANGLES,
+        'frame_stride': 1,  # clip mode strides within a sequence (clip_stride)
+        'clip_length': %CLIP_LENGTH,
+        'clip_stride': %CLIP_STRIDE,
+        'head_crop': %HEAD_CROP,
+        'head_crop_height': %HEAD_CROP_HEIGHT,
+        'head_crop_width': %HEAD_CROP_WIDTH,
+        'head_crop_offset_y': %HEAD_CROP_OFFSET_Y,
+        'training': True,
+        'only_subjects': %MULTIFACE_TRAIN_SUBJECTS,
+        'exclude_subjects': %HELDOUT_SUBJECTS,
+      }
+    }
+  }
+  # Validation on the held-out subjects' validation sentence, in clips at the training clip length and stride, so that
+  # checkpoints are chosen on clips like the training ones (MatchRunner.evaluate_on_valset scores clip batches).
+  val_loader_params = [
+    {
+      'name': 'multiface_val',
+      'cls': 'multiface',
+      'kwargs': {
+        'dataloader_kwargs': {
+          'batch_size': 1,
+          'num_workers': 2,
+        },
+        'dataset_kwargs': {
+          'root_path': %MULTIFACE_ROOT,
+          'mask_directory': %MULTIFACE_MASK_DIR,
+          'sapiens_segmentation_directory': %MULTIFACE_SEGMENTATION_DIR,
+          'require_segmentation': True,
+          'uv_directory': %MULTIFACE_UV_DIR,
+          'coarse_mesh_directory': %MULTIFACE_UV_DIR,
+          'height': %AVA_HEIGHT,
+          'width': %AVA_WIDTH,
+          'camera_angles': %AVA_CAMERA_ANGLES,
+          'frame_stride': 1,
+          'clip_length': %CLIP_LENGTH,
+          'clip_stride': %CLIP_STRIDE,
+          'head_crop': %HEAD_CROP,
+          'head_crop_height': %HEAD_CROP_HEIGHT,
+          'head_crop_width': %HEAD_CROP_WIDTH,
+          'head_crop_offset_y': %HEAD_CROP_OFFSET_Y,
+          'training': False,
+          'only_subjects': %HELDOUT_SUBJECTS,
+          'skip_sequences': [%MULTIFACE_EVAL_SEQUENCE],
+          'deterministic_shuffle': True,
+        }
+      }
+    },
+  ]

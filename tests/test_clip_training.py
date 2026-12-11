@@ -15,7 +15,8 @@ if not Path('assets').exists():
     pytest.skip('assets/ is missing; see the worktree section of CLAUDE.md', allow_module_level=True)
 
 from tiny_match import (  # noqa: E402
-    ALL_LOSSES, GEOMETRY_LOSSES, as_batch, as_clip, build, clip_loss_and_grads, loss, needs_cuda, per_frame_twin, to)
+    ALL_LOSSES, GEOMETRY_LOSSES, as_batch, as_clip, build, clip_loss_and_grads, loss, needs_cuda, per_frame_twin,
+    randomize_temporal_parameters, to)
 from training_configs import parsed_options  # noqa: E402
 
 
@@ -50,6 +51,33 @@ def test_gradient_checkpointing_does_not_change_a_clip_loss_or_its_gradients(tin
   assert all(g.abs().max() > 0 for g in expected_grads.values() if g is not None)
   for n, g in expected_grads.items():
     torch.testing.assert_close(grads[n], g, atol=1e-6, rtol=1e-4, msg=n)
+
+
+def clip_losses_without_gradients(frames, grad_checkpoint, losses, device, lpips_loss) -> dict:
+  """Every scalar output of compute_loss on the 3-frame clip, on a temporal model with random temporal weights, in
+  eval mode without gradients, as validation computes them."""
+  model = build(temporal=True, clip_length=3, grad_checkpoint=grad_checkpoint, **losses).to(device)
+  randomize_temporal_parameters(model)
+  model.eval()
+  torch.manual_seed(0)  # the same random input and render views and background colour in both runs
+  with torch.no_grad():
+    outputs = model.compute_loss(to(as_clip(frames), device), lpips_loss=lpips_loss, step=1)
+  return {k: v for k, v in outputs.items() if torch.is_tensor(v) and v.numel() == 1}
+
+
+@pytest.mark.parametrize('losses, device', [
+    (GEOMETRY_LOSSES, 'cpu'), pytest.param(dict(ALL_LOSSES, lpips_weight=[1.]), 'cuda', marks=needs_cuda)],
+    ids=['geometry', 'all'])
+def test_validation_losses_of_a_clip_frame_by_frame_equal_the_whole_clips_at_once(tiny_frames, losses, device, request):
+  # with gradient checkpointing, validation (no gradients) computes a clip's losses one frame at a time too
+  lpips_loss = request.getfixturevalue('lpips_vgg').to(device) if device == 'cuda' else None
+  at_once = clip_losses_without_gradients(tiny_frames, False, losses, device, lpips_loss)
+  frame_by_frame = clip_losses_without_gradients(tiny_frames, True, losses, device, lpips_loss)
+
+  assert 'loss' in at_once and frame_by_frame.keys() == at_once.keys()
+  for k, v in at_once.items():
+    # LPIPS on CUDA differs by 2e-5 (relative) between a batch of 3 frames and 3 batches of 1
+    torch.testing.assert_close(frame_by_frame[k], v, atol=1e-6, rtol=1e-4, msg=lambda m: f'{k}: {m}')
 
 
 def optimizer_of(model):
@@ -205,6 +233,59 @@ def test_per_frame_training_still_resumes_the_pretrained_run(tmp_path):
 
   assert len(runner.accelerator.loaded) == 1
   assert runner.global_update_step == 860_000
+
+
+class SingleProcessAccelerator:
+  """Stands in for accelerate.Accelerator in MatchRunner.evaluate_on_valset, on one GPU process. As a non-main
+  process it skips the visualizations."""
+  is_main_process = False
+  device = torch.device('cuda')
+  mixed_precision = 'no'
+
+  def reduce(self, value, reduction='mean'):
+    return value
+
+  def wait_for_everyone(self):
+    pass
+
+
+def validation_runner(model, lpips_loss):
+  """A MatchRunner ready for evaluate_on_valset with `model`."""
+  import logging
+  from match.runner import MatchRunner
+  runner = MatchRunner.__new__(MatchRunner)
+  runner.opt, runner.model, runner.lpips_loss = model.opt, model, lpips_loss
+  runner.opt.max_val_steps, runner.opt.n_vissamples = 10, 1
+  runner.global_update_step = 0
+  runner.logger = logging.getLogger('test_clip_training')
+  runner.accelerator = SingleProcessAccelerator()
+  runner.template_vertices = model.template_vertices.cpu().numpy()
+  runner.template_faces = model.template_triangles.cpu().numpy().astype('int32')
+  runner.template_faceuvcoords = model.template_triangle_uvs.cpu().numpy()
+  runner.vertex_mask = model.vertex_mask
+  return runner
+
+
+@needs_cuda  # validation logs every loss, so it renders
+@pytest.mark.parametrize('grad_checkpoint', [False, True], ids=['all-frames-at-once', 'frame-by-frame'])
+@torch.no_grad()
+def test_validation_on_a_clip_scores_its_frames_as_per_frame_matchs_validation_scores_them(
+    tiny_frames, tmp_path, lpips_vgg, grad_checkpoint):
+  # validation at the training frame rate scores clips (#72); temporal MATCH starts as per-frame MATCH, so at
+  # initialization every per-frame metric of a clip equals per-frame MATCH's on the clip's frames. With gradient
+  # checkpointing a clip's losses are computed one frame at a time, also without gradients: rendering and LPIPS
+  # on every view of every frame at once would not fit at MATCH's size.
+  temporal = build(temporal=True, clip_length=3, grad_checkpoint=grad_checkpoint, **GEOMETRY_LOSSES).to('cuda')
+  per_frame = per_frame_twin(temporal)
+
+  lpips_loss = lpips_vgg.to('cuda')
+
+  on_clip = validation_runner(temporal, lpips_loss).evaluate_on_valset('val', [as_clip(tiny_frames)], tmp_path / 'clip')
+  on_frames = validation_runner(per_frame, lpips_loss).evaluate_on_valset(
+      'val', [as_batch(frame) for frame in tiny_frames], tmp_path / 'frames')
+
+  for k in ('mesh_mse', 'mesh_mae', 'p2p_loss', 'mesh_vert_loss', 'scale_loss', 'image_l1', 'lpips', 'psnr'):
+    torch.testing.assert_close(on_clip[f'validation_val/{k}'], on_frames[f'validation_val/{k}'], atol=1e-4, rtol=1e-4)
 
 
 TRAIN_CONFIG = 'configs/match/train_temporal_match.gin'

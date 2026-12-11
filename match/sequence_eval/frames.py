@@ -7,13 +7,12 @@ camera is incomplete, when the dataset picks other extra cameras than the config
 the fixed-view input camera of a flicker-only run (no held-out cameras) isn't an input, or when a frame
 can't be loaded.
 """
-import json
-import zipfile
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from match.data.base_dataset import CameraAsset
 from match.utils import data_util
 
 
@@ -63,29 +62,10 @@ def closest_to_frontal(capture, camera_ids):
     return max(camera_ids, key=cos_to_frontal)
 
 
-def _zip_members(path):
-    with zipfile.ZipFile(path) as z:
-        return set(z.namelist())
-
-
-def _camera_assets(capture, camera):
-    """(asset, zip path, frame -> zip member) of an Ava-256 camera's image and foreground mask."""
-    return [
-        ('image', capture.camera_zip_path(camera), lambda frame: f'cam{camera}/{int(frame):06d}.avif'),
-        ('mask', Path(capture.dir) / 'foreground_masks' / f'cam{camera}.zip', lambda frame: f'{int(frame):06d}.avif'),
-    ]
-
-
 def camera_frames_on_disk(capture, camera, frames):
-    """The frames (of `frames`) for which an Ava-256 camera has both an image and a mask on disk."""
-    available = set(frames)
-    for _, zip_path, member in _camera_assets(capture, camera):
-        try:
-            members = _zip_members(zip_path)
-        except (FileNotFoundError, zipfile.BadZipFile):
-            return set()
-        available = {frame for frame in available if member(frame) in members}
-    return available
+    """The frames (of `frames`) for which a camera has calibration, an image and a mask on disk."""
+    missing = capture.missing_camera_files(str(camera), list(frames))
+    return set(frames).difference(*(m.frames for m in missing))
 
 
 def missing_tempeh(capture, frame, input_cameras):
@@ -106,26 +86,16 @@ def missing_tempeh(capture, frame, input_cameras):
 def check_heldout_cameras(capture, heldout_camera_ids, frames):
     """Raises HeldOutCameraError unless every held-out camera has calibration, an image and a mask for every frame.
 
-    Reads Ava-256's calibration and zips; with no held-out cameras (a flicker-only run) it reads nothing.
+    The capture reports what it lacks (`missing_camera_files`, which Ava-256 and Multiface captures implement);
+    with no held-out cameras (a flicker-only run) nothing is checked.
     """
-    if not heldout_camera_ids:
-        return
-    with open(capture.krt_file_path) as f:
-        calibrated = {str(c['cameraId']) for c in json.load(f)['KRT']}
-
     problems = []
     for camera in heldout_camera_ids:
-        if camera not in calibrated:
-            problems.append(f'camera {camera}: calibration missing (no entry in {capture.krt_file_path})')
-        for asset, zip_path, member in _camera_assets(capture, camera):
-            try:
-                members = _zip_members(zip_path)
-            except (FileNotFoundError, zipfile.BadZipFile) as e:
-                problems.append(f'camera {camera}: {asset} zip missing or unreadable ({zip_path}: {e})')
-                continue
-            missing = [frame for frame in frames if member(frame) not in members]
-            if missing:
-                problems.append(f'camera {camera}: {asset} missing for frames {missing} in {zip_path}')
+        for asset, location, missing in capture.missing_camera_files(str(camera), list(frames)):
+            if asset is CameraAsset.CALIBRATION:
+                problems.append(f'camera {camera}: calibration missing (no entry in {location})')
+            else:
+                problems.append(f'camera {camera}: {asset} missing for frames {missing} in {location}')
     if problems:
         raise HeldOutCameraError('Held-out cameras are incomplete:\n  ' + '\n  '.join(problems))
 

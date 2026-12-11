@@ -33,8 +33,30 @@ import collections
 import datetime
 from match.utils import file_util
 import sys
+import shutil
 from pyvirtualdisplay import Display
+from pyvirtualdisplay.abstractdisplay import XStartError
 from typing import List
+
+
+def start_virtual_display():
+    """A started virtual X display for headless rendering, or None where Xvfb is missing or cannot start.
+
+    Training renders nothing through X; pyrender uses EGL (PYOPENGL_PLATFORM=egl). Hopper's login nodes have no Xvfb,
+    and on a shared GPU node a second job asking for display :99 cannot have it.
+    """
+    logger = log_console_util.getLogger(__name__)
+    if shutil.which('Xvfb') is None:
+        logger.warning('Xvfb not found: training without a virtual X display')
+        return None
+    display = Display(extra_args=[':99', '-nolisten', 'unix'])  # WSLg mounts /tmp/.X11-unix read-only
+    try:
+        display.start()
+    except XStartError as e:
+        logger.warning(f'Xvfb did not start ({e}): training without a virtual X display')
+        return None
+    return display
+
 
 class MatchRunner:
     def __init__(self, options: Options):
@@ -70,8 +92,7 @@ class MatchRunner:
         self.vertex_mask = self.model.vertex_mask
 
         # starting virtual display for headless cpu-based rendering
-        self.display = Display(extra_args=[':99', '-nolisten', 'unix'])  # WSLg mounts /tmp/.X11-unix read-only
-        self.display.start()  # opening virtual display for headless cpu-based rendering
+        self.display = start_virtual_display()
 
         tf.config.set_visible_devices([], 'GPU')  # disabling GPU usage for tensorflow
         self.init_accelerator(self.exp_dir)
@@ -565,8 +586,13 @@ class MatchRunner:
         per_vertex_eucldist = np.zeros((0, len(self.template_vertices)), dtype=np.float32)
         for val_batch in iter(val_loader):
             val_batch = general_util.batch_to_device(val_batch, accelerator.device)
+            # A batch of clips is scored as one: the model sees each clip whole, and the mesh metrics and
+            # visualizations take its frames as samples (B * T), in the order of forward_mesh's output.
+            val_frames = data_util.MatchBatch(val_batch)
+            if val_frames.is_clip:
+                val_frames, _ = val_frames.fold_clip()
             visualize = val_sample_counter < opt.n_vissamples
-            b, v, c, h, w = val_batch["image"].shape
+            b, v, c, h, w = val_frames["image"].shape
 
             val_outputs = self.model(
                 val_batch,
@@ -593,7 +619,7 @@ class MatchRunner:
                 val_batch, func_name="forward_mesh", dtype=self.weight_dtype
             )
 
-            verts_gt = val_batch["verts"]
+            verts_gt = val_frames["verts"]
 
             verts_pred_filtered = einops.rearrange(
                 einops.rearrange(verts_pred, "B V C -> V B C")[self.vertex_mask],
@@ -641,7 +667,7 @@ class MatchRunner:
                         verts_gt[i].cpu().numpy(),
                         self.template_faces,
                         einops.rearrange(
-                            val_batch["image"], "B V C H W -> B V H W C"
+                            val_frames["image"], "B V C H W -> B V H W C"
                         )
                         .cpu()
                         .numpy()[i, : opt.num_input_views],
@@ -809,7 +835,8 @@ class MatchRunner:
             exit_code (int): the code to exit with (default: 0).
         """
         self.logger.info("Gracefully exiting the training job...\n")
-        self.display.stop()
+        if self.display is not None:
+            self.display.stop()
 
         if self.tracker is not None:
             self.tracker.finish()

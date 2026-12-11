@@ -2,10 +2,11 @@
 # Please refer to the license available under https://github.com/facebookresearch/ava-256/blob/a9d2fbe85c2139d1c072212287b484309f3460e7/LICENSE
 
 import bisect
+import enum
 import io
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, TypeVar, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple, TypeVar, Union
 import einops
 import numpy as np
 import torch
@@ -34,6 +35,28 @@ from torchvision.transforms import InterpolationMode
 
 
 T = TypeVar("T")
+
+
+class CameraAsset(enum.Enum):
+    """What a capture holds of each camera."""
+    CALIBRATION = 'calibration'
+    IMAGE = 'image'
+    MASK = 'mask'
+
+    def __str__(self):
+        return self.value
+
+
+class MissingCameraFiles(NamedTuple):
+    """A camera's file that a capture lacks for some frames, as `missing_camera_files` reports it.
+
+    location: where it was looked for (a file or folder). frames: the frames it is missing for (all of them for
+    calibration).
+    """
+    asset: CameraAsset
+    location: str
+    frames: List[str]
+
 
 class MugsyCapture:
     """Unique identifier for a Mugsy capture"""
@@ -244,7 +267,19 @@ class BaseSingleCaptureDataset(torch.utils.data.Dataset):
 
     def get_vertex_groups(self) -> dict[str, list[int]]:
         raise NotImplementedError
-    
+
+    def missing_registered_meshes(self) -> Optional[str]:
+        """Why the capture has no registered meshes to score correspondence error against, or None if it has them.
+
+        A capture type with registered meshes (Ava-256, Multiface) checks its own files; any other type has none.
+        """
+        return f'{type(self).__name__} captures have no registered meshes'
+
+    @property
+    def frame_ids_per_second(self) -> Optional[int]:
+        """How many frame IDs pass per second of capture, or None where the capture type does not record it."""
+        return None
+
     def fetch_data_from_disk(self, frame_id: str, camera_ids: List[str], extra_camera_ids: List[str] = []) -> Optional[Dict[str, Union[np.ndarray, int, str]]]:
         if any([camera_id in self.invalid_frame_cameras[frame_id] for camera_id in camera_ids]):
             raise data_util.SkippableError(f'Skipping known invalid frame-camera combination. Requested camera ids: {camera_ids} for frame {frame_id} in {self.dir} but known invalid camera ids are {self.invalid_frame_cameras[frame_id]}.')

@@ -130,7 +130,7 @@ class SapiensSegmenter:
         return class_maps
 
 
-def _overlay(rgb, mask):
+def overlay(rgb, mask):
     """Foreground tinted red with a green outline, background dimmed."""
     fg = (mask.astype(np.float32) / 255.0)[..., None]
     red = np.array([255, 0, 0], dtype=np.float32)
@@ -161,7 +161,7 @@ def write_contact_sheet(capture_dir, mask_dir, frame, path, columns=None, tile_w
         mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
         if mask is None:
             raise IOError(f"could not read mask {mask_path}")
-        tile = _overlay(_read_rgb(image_path), mask)
+        tile = overlay(_read_rgb(image_path), mask)
         h, w = tile.shape[:2]
         tile_height = round(tile_width * h / w)
         tile = cv2.resize(tile, (tile_width, tile_height), interpolation=cv2.INTER_AREA)

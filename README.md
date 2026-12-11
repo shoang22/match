@@ -306,6 +306,110 @@ We require sapiens segmentation masks for training.
 - edit `configs/sapiens/segment_ava256.gin` according to your needs
 - run `condor/run.py configs/sapiens/segment_ava256.gin` which will start the semantic segmentation.  -->
 
+## Multiface
+`scripts/data/download_multiface.py` fetches part of the [Multiface](https://github.com/facebookresearch/multiface) release into `data/multiface`. It selects by subject (`--subjects`), whole sequence name (`--sequences`), asset (`--assets metadata audio image mesh texture`) and camera (`--cameras`, which narrows only the sequences whose images and textures the release splits per camera), or takes all of these from a subset file (`--subset`). `--dry-run` lists the selected archives and their sizes. Archives are checked against the release's md5 checksums, and a rerun skips archives it already extracted. The script fetches nothing if the selection would leave less than `--min-free-gb` (default 100) free. After fetching, it checks that every frame of every selected sequence has its tracked mesh, head pose and an image from each selected camera, and that KRT calibrates every selected camera. It stops with `IncompleteSubset` if anything is missing.
+
+### Fine-tuning subset
+`configs/data/multiface_subset.json` is the subset for the temporal fine-tune and its evaluation (#68). To fetch it:
+```bash
+condor/run.py configs/data/download_multiface_subset.gin   # or: python scripts/data/download_multiface.py --subset configs/data/multiface_subset.json
+```
+The subset is 244 GB: metadata (`KRT` calibration, `frame_list.txt`), tracked meshes with head poses (`tracked_mesh/<sequence>/<frame>.bin` and `<frame>_transform.txt`), and images (`images/<sequence>/<camera>/<frame>.png`). The release served it at about 10 MB/s in 2026-12, about 7 hours, and parallel downloads did not go faster. It holds:
+- **Subjects.** 8 training subjects (`002914589`, `6795937`, `6674443`, `2183941`, `002643814`, `7889059`, `002757580`, `002421669`) and 3 held-out subjects (`8870559`, `5372021`, `002645310`), listed in `heldout_subjects`. `002914589` (2 sentences, 10 GB) is the smallest training subject, for the local smoke run. `5067077` and `002539136` are left out because their world frames are rotated away from the face (`excluded_subjects`).
+- **Sequences.** Speech sentences (`SEN_*`) only, 96-168 frames (3-6 s at 30 fps) each. Training subjects have up to 4 sentences. Each held-out subject has the evaluation sentence `SEN_a_good_morrow_to_you_my_boy` and the validation sentence `SEN_she_always_jokes_about_too_much_garlic_in_his_food`, and no training subject has either script. The evaluation sequence is `8870559` / `SEN_a_good_morrow_to_you_my_boy` (`evaluation`).
+- **Cameras.** 15 per subject: the 12 that MATCH's camera-angle rule picks for `AVA_CAMERA_ANGLES`, in that order, then 3 for `extra_camera_angles` (`[10, 10]`, `[-30, 15]`, `[60, 0]`). The 3 extra cameras are the held-out cameras of the evaluation and spare render targets for training subjects. Camera directions are taken in Multiface's world frame, which is oriented like Ava-256's, from the subject's median head position (`head_center_mm`). `camera_angles` gives each camera's azimuth and elevation.
+- The release has no foreground masks. They come from Sapiens; see [Masks and segmentations](#masks-and-segmentations).
+
+The `multiface` dataset's training split drops the held-out subjects and its validation split keeps only them. It reads them from `assets/multiface/validation_ids.json`, which is not in git. To write it from `heldout_subjects`:
+```bash
+python scripts/data/write_multiface_validation_ids.py
+```
+
+Only the subjects, sequences and cameras listed in the subset file are on disk. A dataset should take its cameras and sequences from this file, not from `KRT` or `frame_list.txt`, which list all of them.
+
+The same command works on Hopper. Run it on the login node or in a CPU job, with `--dest` under `$SCRATCH`, since compute nodes may have no internet. Extracted files get the current time as their modification time, so the 90-day scratch purge counts from the download, not from the release's 2019-2021 dates.
+
+### Masks and segmentations
+The release has no foreground masks, so they come from Sapiens, together with the part segmentations that MATCH's `noloss_masks` read. `scripts/sapiens/segment_multiface.py` runs the Sapiens 1B Goliath segmentation checkpoint once per image of the subset, with the model, the 28 labels (`assets/sapiens/segmentation_labels.json`) and the preprocessing of Ava-256's segmentations: gamma 2.2 on the linear PNGs, a squash to 1024x768 (Multiface's images have Ava-256's aspect ratio), and the logits upsampled to the raw image size before the argmax. Each image is first zoomed out to Ava-256's focal length about its camera's principal point, as the `multiface` dataset zooms it, and the labels are mapped back to the raw image. Without the zoom, Multiface's longer lenses frame the head 1.5x larger than Ava-256's, and Sapiens labels patches of face (up to a fifth of it) as arms, legs and shoes, which `noloss_masks` would drop from the image losses. From each image's class map it writes two single-channel PNGs at the raw size, in the image tree's layout:
+- `data/sapiens_segmentations/multiface/sapiens_1b/<capture folder>/<sequence>/<camera>/<frame>.png`: the class index per pixel. Pass the root as the dataset's `sapiens_segmentation_directory`.
+- `data/sapiens_masks/multiface/<capture folder>/<sequence>/<camera>/<frame>.png`: 255 where the class is not `Background`, else 0. Pass the root as `mask_directory` (and as TEMPEH's `mask_dir`).
+
+It needs the `sapiens_lite` environment and the checkpoint described under [Mask folder](#mask-folder). To run it on the whole subset:
+```bash
+condor/run.py configs/sapiens/segment_multiface.gin   # or the command at the top of scripts/sapiens/segment_multiface.py
+```
+It takes about 3 hours for the subset's 76k images on an RTX 4090. A subject is processed only once all its selected images are on disk, so subjects still downloading are skipped and reported. Images that already have both outputs are skipped, so the same command finishes the remaining subjects after the download, or resumes after an interruption. `--subjects` limits the run to some subjects. For each finished subject it writes two contact sheets of one frame across the subject's cameras, `contact_sheets/<capture folder>.png` under each output root: check the mask overlay for hair and the shoulders, and the part labels for hands and clothing.
+
+The masks take in some of Multiface's near-black studio background: between hair strands, along the hair outline and beside the neck. MATCH renders no Gaussians there, so each such pixel would cost nearly the full error in the image losses and the image metrics. The `multiface` dataset therefore finds dark patches inside each mask that are wider than the gaps between hair strands and join the background outside the mask (`studio_background` in `match/data/multiface_dataset.py`, #76). It sets them to 0 in `mask` and labels them `Torso` in `sg_parts`, the same as the padding of its zoom. The image losses skip them through `noloss_masks`, and the sequence evaluation's image metrics skip them through `mask`. The files on disk are unchanged, and TEMPEH's Multiface config reads the masks without this step (`remove_studio_background: False`), as its stored predictions did. `contact_sheets/<capture folder>_studio_background_76.png` under the mask root shows the pixels it takes out for 8870559, 002645310, 002757580 and 002914589.
+
+### TEMPEH coarse meshes
+`configs/tempeh/save_predictions_multiface.yml` runs the Ava-trained TEMPEH over every frame of every subset subject, training and held-out, at stride 1 (#71). It needs the Sapiens foreground masks under `mask_dir` (#70), because TEMPEH blacks out the background with them:
+```bash
+PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl python condor/run.py configs/tempeh/save_predictions_multiface.yml
+```
+It writes `verts.npy` and 12 UV maps per frame to `data/tempeh_predictions/multiface/subset_stride1/multiface/<subject>/<sequence>/<frame>/`, about 4.3 GB for the subset's 5,094 frames. Point the `multiface` dataset's `coarse_mesh_directory` and `uv_directory` there. TEMPEH sees each camera zoomed to Ava-256's focal length, as MATCH does, and renders the UV maps with those cameras, so the dataset reads them without zooming them again.
+
+The topology check (`tests/test_multiface_topology.py`) needs one subject's metadata and the tracked meshes of one sequence, about 40 MB:
+```bash
+condor/run.py configs/data/download_multiface_topology_check.gin
+python -m pytest -q tests/test_multiface_topology.py
+```
+
+### Temporal fine-tune
+`configs/match/train_temporal_match_multiface.gin` fine-tunes temporal MATCH on Multiface only (#72). It is the [temporal clip-training config](#temporal-match-clip-training-smoke-test) with Multiface data: the pretrained uv_res_1024 weights at 860k, spatial weights and Sapiens frozen, clips at stride 1 (30 fps), and the geometry and image losses at the pretrained Ava-256 weights, since Multiface has registered meshes. It restores the pretrained model's body-part loss masks, which include `Torso`, the label of the padding the dataset adds when it zooms each camera to Ava-256's focal length. Its clip length of 4 fits the RTX 4090; the [Hopper config](#fine-tune-on-hopper) uses the clip length measured on an A100 80GB.
+- Training uses the 8 training subjects. The config lists the 3 held-out subjects in `HELDOUT_SUBJECTS` and excludes them, even if `assets/multiface/validation_ids.json` changes.
+- Validation runs on clips of the held-out subjects' validation sentence, at the training clip length and stride, so checkpoints are chosen on clips like the training ones. The evaluation sentence is left out. Validation computes a clip's losses one frame at a time, as training does with gradient checkpointing.
+- `configs/match/train_temporal_match_multiface_temporal_loss.gin` adds the [trajectory smoothness loss](#temporal-trajectory-loss) for the 2x2 comparison (#42). Its weight, 2.5e-3, is 2.5x Ava-256's. At that weight the loss adds 0.11-0.12 per clip at initialization, as Ava-256's weight does on Ava-256 (0.08-0.14). At 30 fps, motion contributes little to the loss's terms; most of them is per-frame jitter, which does not shrink with the frame rate. So the terms are only about half Ava-256's, not 16x smaller. `configs/match/temporal_loss_multiface.gin` gives the measurements behind the weight.
+
+Inputs: the subset under `data/multiface`, the Sapiens masks and segmentations under `data/sapiens_masks/multiface` and `data/sapiens_segmentations/multiface/sapiens_1b` (#70), the TEMPEH predictions under `data/tempeh_predictions/multiface/subset_stride1/multiface` (#71), and `assets/multiface/validation_ids.json` (see [Fine-tuning subset](#fine-tuning-subset)).
+
+### Multiface smoke test
+`configs/match/train_temporal_match_multiface_smoketest.gin` runs 4 clip steps of the fine-tune on clips of 4, then one validation pass and one checkpoint, on one GPU. It trains and validates on the smoke subject `002914589` (`smoke_test_subject` in the subset file), so it needs only that subject's images, masks, segmentations and TEMPEH predictions. It checks that the pipeline runs before a Hopper submission. It is not a real training run.
+```bash
+PYOPENGL_PLATFORM=egl PYTHONPATH=$(pwd) PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+  torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/train_match.py \
+  --gin_configs configs/match/train_temporal_match_multiface_smoketest.gin
+```
+Results go to `experiments/match/temporal_match_multiface_smoketest`. Delete that folder before rerunning, because a run resumes its own checkpoints. `configs/match/train_temporal_match_multiface_temporal_loss_smoketest.gin` is the same smoke test with the trajectory smoothness loss on. Both log the loss's unweighted terms, `training/temporal_xyz_loss` and `training/temporal_rgb_loss`.
+
+On the RTX 4090 under WSL2, a step on a clip of 4 frames x 12 views takes ~8.5 s (the first ~25 s) and peaks at 14.7 GiB allocated (16.3 GiB reserved), with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. The validation pass on one clip of 4 takes ~30 s, since it computes the clip's losses one frame at a time. The whole smoke test takes about 3 minutes, most of it loading the model.
+
+### Fine-tune on Hopper
+The fine-tune runs on GMU's Hopper cluster with one job submission (#73). `configs/match/train_temporal_match_multiface_hopper.gin` is the [temporal fine-tune](#temporal-fine-tune) with clips of 40 frames (1.33 s at 30 fps), the longest whose training and validation leave 10% of one A100 80GB free. `configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin` is the same with the trajectory smoothness loss on. `scripts/hopper/train_temporal_match_multiface.sbatch` trains either one on one A100 80GB, from the repo root:
+```bash
+sbatch scripts/hopper/train_temporal_match_multiface.sbatch            # trajectory smoothness loss off
+sbatch scripts/hopper/train_temporal_match_multiface.sbatch configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin
+# with the hopper skill: hop submit scripts/hopper/train_temporal_match_multiface.sbatch --tag multiface
+```
+Arguments after the config go to `scripts/match/train_match.py`, e.g. `--gin_bindings "NAME = '<run>'"`. The job links `data/`, `assets/` and `experiments/` from `$SCRATCH/match` into the checkout (from `$HOPPER_OUT` under `hop submit`), so the configs' paths resolve there and checkpoints go to `$SCRATCH/match/experiments/match/<NAME>`. `gpuq` ends a job after 5 days. Submitting again resumes the run from its latest checkpoint, saved every 2,000 steps.
+
+**Measured clip length.** `gpuq` has A100 80GB cards (`A100.80gb`, 4 per node on 10 nodes) and A100 40GB cards (`A100.40gb`, 8 per node on 2 nodes). Short runs of the smoke config on one A100 80GB (6 steps and one validation clip each) measured the peak allocated memory that training logs (`Resources/GPU/peak_allocated(GB)`):
+
+| clip length | training step | validation, 1 clip | host RAM (job MaxRSS) |
+|---|---|---|---|
+| 8 | 21.2 GiB, 14 s | 17.6 GiB, 53 s | |
+| 12 | 27.0 GiB, 21 s | 20.7 GiB, 72 s | |
+| 16 | 32.8 GiB, 28 s | 26.7 GiB, 96 s | |
+| 18 | 35.7 GiB, 32 s | 29.7 GiB, 108 s | |
+| 20 | 38.6 GiB, 36 s | 32.7 GiB, 125 s | |
+| 24 | 44.3 GiB, 42 s | 38.7 GiB, 151 s | under 96 GiB |
+| 32 | 56.0 GiB, 57 s | 50.7 GiB, 214 s | 127 GiB |
+| 36 | 62.3 GiB, 64 s | 56.7 GiB, 236 s | 125 GiB |
+| 40 | 68.6 GiB, 71 s | 62.7 GiB, 270 s | 147 GiB |
+| 48 | out of GPU memory | | |
+
+Memory grows by about 1.45 GiB per frame on top of 9.6 GiB, far less than the 4.2 GiB per frame estimated from the 4090. 40 frames leave 10.6 GiB of the card's 79.2 GiB free, more than 10% of its 80 GB; 44 would leave about 4.8 GiB. The 8 training DataLoader workers hold whole clips, so host memory matters too: a job with 96G was killed at 32 frames, and the job script asks for 200G (the nodes have 488 GiB for 4 cards). `tests/test_multiface_training_configs.py` holds these measurements and accepts only a measured clip length with that headroom and a `--mem` above its measured host peak. Longer clips cost proportionally more: a step takes about 1.8 s per frame, a validation pass of 10 clips takes about 45 minutes at 40 frames, and each sequence-inference window must match the training clip length (#65). More GPUs add clips per step (`BATCH_SIZE` is clips per GPU), not frames per clip.
+
+**Environment.** The job activates the conda env `match` from `~/miniforge`. The env is the local `match` env packed with [conda-pack](https://conda.github.io/conda-pack/): its CUDA extensions (gsplat, dqtorch) are built for sm_80 and sm_90, so they run on the A100. On the first run, gsplat still compiles its CUDA extension (about 3 minutes) into `~/.cache/torch_extensions`; later runs reuse it. Unpack it with `mkdir -p ~/miniforge/envs/match && tar -xzf match-env.tar.gz -C ~/miniforge/envs/match && ~/miniforge/envs/match/bin/python ~/miniforge/envs/match/bin/conda-unpack` (about 40 minutes on `$HOME`). Training renders nothing through X, so it runs without its virtual X display where Xvfb is missing (Hopper's login nodes) or cannot start (a second job on the same GPU node asking for display `:99`). LPIPS loads torchvision's VGG16 weights from `~/.cache/torch/hub/checkpoints`. They were downloaded there on the login node, though the GPU nodes reached the internet in 2026-12.
+
+**Data** in `$SCRATCH/match`:
+- `data/multiface`: the [fine-tuning subset](#fine-tuning-subset), downloaded on Hopper itself. A CPU job array with one task per subject fetched all 244 GB in 15 minutes (compute nodes reach the release), and every task passed the script's per-frame check. Each task runs `scripts/data/download_multiface.py --subset <one-subject subset file> --dest $SCRATCH/match/data/multiface`.
+- `data/sapiens_masks/multiface`, `data/sapiens_segmentations/multiface` and `data/tempeh_predictions/multiface/subset_stride1/multiface`, and the assets training loads (the pretrained uv_res_1024 model, the Sapiens 1B encoder, `assets/ava256`, `assets/sapiens/segmentation_labels.json`, `assets/multiface/validation_ids.json`, and a few FLAME and NeRSemble files that importing MATCH reads), are uploaded from a local checkout:
+  ```bash
+  scripts/hopper/upload_multiface.sh <user>@hopper.orc.gmu.edu
+  ```
+  It uses an SSH connection that is already open (the hopper skill's `hop open`) and never logs in itself. Rerun it after regenerating masks, segmentations or TEMPEH predictions: it compares files by checksum and sends only the changed ones. It deletes nothing on Hopper.
+
 ## License
 MATCH is distributed under the MIT license. However, it builds on the third party software [GEM](https://github.com/Zielon/GEM/blob/main/LICENSE), [pyrender](https://github.com/mmatl/pyrender/blob/master/LICENSE), [sapiens](https://github.com/facebookresearch/sapiens/blob/main/LICENSE), and [TEMPEH](https://github.com/TimoBolkart/TEMPEH/blob/main/LICENSE) for which different licenses may apply. If you use their code, please make sure to obey the respective licenses. 
 

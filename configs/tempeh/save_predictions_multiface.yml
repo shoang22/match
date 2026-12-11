@@ -1,0 +1,56 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output python condor/run.py configs/tempeh/save_predictions_multiface.yml
+#
+# TEMPEH coarse meshes and UV maps for every frame of the Multiface subset (#71): the coarse-mesh inputs temporal
+# MATCH needs for any clip it can sample, on the training and the held-out subjects.
+# - Subjects: every capture under data_dir (no `training` key, so no split), except the subset's
+#   `excluded_subjects` (configs/data/multiface_subset.json), whose folders hold metadata only.
+# - Sequences: every sequence with an images/<sequence> folder, every frame (frame stride 1; the stride would run
+#   over a subject's whole frame list, not within each sequence). Multiface frames are already 3 frame IDs (1/30 s)
+#   apart.
+# - Checkpoint: the Ava-trained TEMPEH MATCH uses. Cameras and sizes as save_predictions_train_stride1.yml: the 12
+#   Ava camera angles, TEMPEH's 256x167 input (Multiface's 2048x1334 images have Ava-256's aspect, and the dataset
+#   zooms each camera to Ava-256's focal length, so the head is framed as in Ava-256), no head crop, and UV maps at
+#   MATCH's 786x512 full image, rendered with the same zoomed cameras. MATCH's `multiface` dataset reads them unzoomed.
+# - Masks: TEMPEH blacks out the background with the foreground masks, so the run needs #70's Sapiens masks under
+#   mask_dir, laid out as <mask_dir>/<capture folder>/<sequence>/<camera>/<frame>.png. Frame/camera pairs
+#   without a mask are skipped. The masks are read as they are on disk (remove_studio_background: False): the stored
+#   predictions were made before MATCH's dataset took the studio background out of them (#76), so a rerun
+#   reproduces them.
+# Output: ${out_dir}/multiface/<subject>/<sequence>/<frame>/{verts.npy, uv_cam<ID>.png x 12, vis.jpg}, about
+# 0.85 MB per frame. Point MATCH's uv_directory and coarse_mesh_directory at ${out_dir}/multiface. Frames whose
+# outputs exist are skipped on rerun.
+
+
+name: save_predictions-multiface
+data_dir: data/multiface
+mask_dir: data/sapiens_masks/multiface
+out_dir: data/tempeh_predictions/multiface/subset_stride1
+script: scripts/tempeh/save_predictions.py
+tempeh_config: assets/pretrained_models/tempeh/config.json
+arguments: "--config-filename ${tempeh_config} \
+            --datasets \"[{'type': 'multiface', 'root_path': '${data_dir}', 'mask_directory': '${mask_dir}', \
+                           'exclude_subjects': ['5067077', '002539136'], 'remove_studio_background': False, \
+                           'camera_angles': [[0,0], [0, -15], [20,0], [20, 36], [20, -15], [-20,0], [-20, 36], [-20, -15], [40,-5], [40, 25], [-40,-5], [-40, 25]], \
+                           'height': 256, 'width': 167, 'frame_stride': 1}]\" \
+            --outpath ${out_dir} \
+            --uv-out-height 786 \
+            --uv-out-width 512 \
+            --uv-n-samples -1"  # Number of samples to predict for (-1 = all)
+
+
+# condor configs
+CondorParameters:
+  name: ${name}
+  batch_name: ${name}
+  cmd: 'python ${script} ${arguments}'
+  requirements: '(TARGET.CUDACapability >= 8.0)'
+  base_dir: ${out_dir}
+  request_gpus: 1
+  request_cpus: 16
+  request_memory: 64_000
+  request_disk: 10G
+  backup_root: null
+  backup_excludepatterns: ['third_party']
+  environment: {'CC': 'gcc-11', 'CXX':'g++-11'}
+  njobs: 11
+  retries: 0

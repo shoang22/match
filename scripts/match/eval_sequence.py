@@ -1,5 +1,5 @@
-"""Sequence evaluation of MATCH: a prediction for every frame of an Ava-256 segment, rendered from held-out
-cameras that are never inputs. Per-frame MATCH runs an independent forward pass per frame; a temporal
+"""Sequence evaluation of MATCH: a prediction for every frame of a sequence (an Ava-256 segment, a Multiface sequence),
+rendered from held-out cameras that are never inputs. Per-frame MATCH runs an independent forward pass per frame; a temporal
 checkpoint runs on windows of frames and keeps each frame from one window (sliding or block mode).
 
 Flicker-only run: with no held-out cameras (e.g. a calibrated capture whose cameras are all inputs), the
@@ -100,20 +100,25 @@ def registered_texel_frames(model):
     return frames
 
 
-def registered_meshes_missing(capture):
-    """Why the capture has no registered meshes to score correspondence error against, or None if it has them."""
-    archive = getattr(capture, 'registered_mesh_archive', None)
-    if archive is None:
-        return f'{type(capture).__name__} captures have no registered meshes'
-    if not archive.is_file():
-        return (f'no registered meshes on disk: {archive} is missing (scripts/data/download_ava256.py '
-                '--assets kinematic_tracking)')
-    return None
+def resolve_capture_fps(capture, configured=None) -> int:
+    """The capture's frame IDs per second: read from the capture where its type knows it (`frame_ids_per_second`,
+    Multiface), else the configured value. Raises if the configured value disagrees with the capture's, or if
+    neither is there."""
+    measured = capture.frame_ids_per_second
+    if measured is None:
+        if configured is None:
+            raise ValueError(f'{type(capture).__name__} captures do not record their frame rate: set '
+                             'eval_sequence.capture_fps (frame IDs per second) in the config')
+        return configured
+    if configured is not None and configured != measured:
+        raise ValueError(f'eval_sequence.capture_fps = {configured} disagrees with the capture {capture.dir}, whose '
+                         f'frame IDs advance {measured} per second; drop the binding or fix it')
+    return measured
 
 
 def correspondence_collector(capture, model) -> seq_metrics.MetricCollector:
     """Correspondence error per face area if the capture has registered meshes on disk, else a note saying why not."""
-    missing = registered_meshes_missing(capture)
+    missing = capture.missing_registered_meshes()
     if missing:
         return seq_metrics.CorrespondenceErrorNotComputed(missing)
     return seq_metrics.CorrespondenceError(registered_texel_positions(model), face_areas(model),
@@ -304,12 +309,13 @@ def write_outputs(out_dir, video, preview, metrics):
 
 @gin.configurable()
 def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = None, fps: int = 24,
-                  capture_fps: int = 90, preview_fps: int = 10, store_config_files: list = (),
+                  capture_fps: int = None, preview_fps: int = 10, store_config_files: list = (),
                   fixed_view_input_camera: str = None):
     """Evaluates the pretrained model on every frame of the configured segment. See the module docstring.
 
     Set either heldout_camera_ids (the fixed view is the one closest to frontal) or, for a flicker-only run,
-    fixed_view_input_camera (an input camera).
+    fixed_view_input_camera (an input camera). capture_fps: frame IDs per second; read from the capture where its type
+    knows it (Multiface), which a configured value must then agree with, else required (`resolve_capture_fps`).
     """
     if not out_dir:
         raise ValueError('eval_sequence.out_dir must be set in the config')
@@ -321,6 +327,7 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
     # fails before anything is loaded or written
     sequence = load_sequence(opt, heldout_camera_ids, fixed_view_input_camera)
     capture = sequence.capture
+    capture_fps = resolve_capture_fps(capture, capture_fps)
     fixed_view_camera = (closest_to_frontal(capture, heldout_camera_ids) if heldout_camera_ids
                          else str(fixed_view_input_camera))
     plan = SequencePlan(sequence, schedule=seq_outputs.output_frame_schedule(sequence.frame_ids, fps, capture_fps),

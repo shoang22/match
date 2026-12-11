@@ -1,0 +1,30 @@
+# condor/run.py configs/sapiens/segment_multiface.gin
+# Foreground masks and Sapiens part segmentations for the Multiface subset (#70): every image of the sequences and
+# cameras in configs/data/multiface_subset.json, with the Sapiens 1B Goliath checkpoint and preprocessing used for
+# Ava-256's segmentations, on images zoomed out to Ava-256's framing. Runs in the sapiens_lite env (scripts/sapiens/install_environment.sh). About 7 images/s
+# on an RTX 4090 (76k images: about 3 hours). Subjects whose images are not all on disk yet are skipped and
+# reported, and images that already have both outputs are skipped, so rerun it once a download finishes. Add
+# ' --subjects <id> ...' to the command to process only some subjects. MASK_DIR is the mask_dir of
+# configs/tempeh/save_predictions_multiface.yml. On Hopper, point the three folders at $SCRATCH.
+
+NAME = "segment_multiface"
+DATA_DIR = 'data/multiface'
+MASK_DIR = 'data/sapiens_masks/multiface'
+SEGMENTATION_DIR = 'data/sapiens_segmentations/multiface/sapiens_1b'
+
+cmd/join_strings.strings = [
+  'conda run --no-capture-output -n sapiens_lite python scripts/sapiens/segment_multiface.py',
+  ' "', %DATA_DIR, '"',
+  ' "', %MASK_DIR, '"',
+  ' "', %SEGMENTATION_DIR, '"',
+  ' --subset configs/data/multiface_subset.json',
+]
+
+CondorParameters:
+  name = %NAME
+  batch_name = %NAME
+  base_dir = %MASK_DIR
+  cmd = @cmd/join_strings()
+  request_gpus = 1
+  backup_root = None
+  backup_excludepatterns = ['third_party']

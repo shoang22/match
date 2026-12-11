@@ -1,0 +1,89 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin
+# Sequence evaluation (#74) of the pretrained per-frame MATCH model (uv_res_1024, 860k) on a held-out Multiface sequence:
+# all 123 frames of subject 8870559's SEN_a_good_morrow_to_you_my_boy (configs/data/multiface_subset.json, `evaluation`),
+# one independent forward pass per frame with the 12 cameras of MATCH's camera-angle slots, rendered from the 3 held-out
+# cameras with their real calibration. Reports image quality on the held-out cameras, flicker, geometric jitter and
+# correspondence error against Multiface's tracked meshes. Bind MODEL_PATH, CKPT and TEMPORAL = True for a temporal
+# checkpoint (windowed inference, see the included config).
+#
+# Rerun from the repo root, in the `match` conda env (in a worktree, symlink data/ and assets/ first, see CLAUDE.md):
+#   0. Data: the Multiface subset (configs/data/multiface_subset.json: images, tracked meshes and metadata of 8870559),
+#      #70's Sapiens masks under MULTIFACE_MASK_DIR and #71's TEMPEH coarse meshes and UV maps under MULTIFACE_UV_DIR
+#      (configs/tempeh/save_predictions_multiface.yml, which covers every frame of every subset sequence).
+#   1. The command on the first line. On the RTX 4090: 8 min in total (about 1.5 s per frame, then RAFT on the CPU and
+#      video encoding), nvidia-smi peak 17.7 GB of 24.5 GB with ~1.3 GB held by the display.
+#
+# Image quality: #70's masks include some dark studio background next to the hair and the neck, which MATCH renders
+# white. The dataset takes the background patches out of the mask (#76, multiface_dataset.studio_background), which
+# raised masked PSNR / SSIM / LPIPS on the held-out cameras from 10.70 / 0.601 / 0.360 to 12.53 / 0.628 / 0.341. Most of
+# the error left is the prediction: MATCH renders the face's edge at the left image border faded, and the shoulders, the
+# chair headrest and flyaway hair are missing. Thin dark fringe along the hair outline (gaps narrower than 8 px at 2048
+# rows) stays in the mask.
+#
+# Capture fps: not set here. The Multiface capture reports its frame IDs per second from frame_list.txt (frame IDs step by
+# 3 at 30 fps, so 90 per second), and the run stops if a configured CAPTURE_FPS disagrees.
+#
+# Output (OUT_DIR): as the included config's (grid.mp4 at 30 fps in real time, preview.mp4, metrics.json, plots).
+
+include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-multiface-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/multiface_8870559_SEN_a_good_morrow'
+
+MULTIFACE_ROOT = 'data/multiface'
+MULTIFACE_MASK_DIR = 'data/sapiens_masks/multiface'
+# TEMPEH coarse meshes and UV maps (#71), rendered with the dataset's zoomed cameras
+MULTIFACE_UV_DIR = 'data/tempeh_predictions/multiface/subset_stride1/multiface'
+SUBJECT = '8870559'
+SEGMENT = 'SEN_a_good_morrow_to_you_my_boy'
+FRAME_STRIDE = 1  # every frame: Multiface's frames are 1/30 s apart
+NFRAMES = -1
+CAPTURE_FPS = None  # read from the capture's frame list (90)
+PREVIEW_FPS = 10    # source frames per second in preview.mp4 (the source has 30 per second)
+# grid.mp4 plays in real time at the source's 30 fps, one source frame per video frame (at the included config's 24 fps
+# a 1/30 s source frame would be shorter than a video frame, and the run refuses that)
+eval_sequence.fps = 30
+
+# Held-out cameras (never inputs): the subset's 3 extra cameras of subject 8870559, with their exact [az, el] in degrees
+# from the subject's head (configs/data/multiface_subset.json). The subset downloads 15 cameras per subject, 12 of which
+# fill the camera-angle slots, so these 3 are the only cameras left for the extra angles; the run checks that the
+# dataset picked exactly these IDs on every frame.
+#   400016 [17.5, 11.9]   interpolating, closest to frontal, so it is the fixed novel viewpoint
+#   400028 [-36.2, 11.6]  interpolating
+#   400042 [60.4, -0.3]   extrapolating (the input cameras span az -49..39)
+HELDOUT_CAMERA_IDS = ['400016', '400028', '400042']
+HELDOUT_CAMERA_ANGLES = [[17.5, 11.9], [-36.2, 11.6], [60.4, -0.3]]
+
+Options.val_loader_params = [
+  {
+    'name': 'multiface_sequence',
+    'cls': 'multiface',
+    'kwargs': {
+      'dataloader_kwargs': {
+        'batch_size': 1,
+        'num_workers': 2,
+      },
+      'dataset_kwargs': {
+        'nframes': %NFRAMES,
+        'root_path': %MULTIFACE_ROOT,
+        'mask_directory': %MULTIFACE_MASK_DIR,
+        'only_subjects': [%SUBJECT],
+        'segment': %SEGMENT,
+        'frame_stride': %FRAME_STRIDE,
+        'height': %AVA_HEIGHT,
+        'width': %AVA_WIDTH,
+        'camera_angles': %AVA_CAMERA_ANGLES,
+        'extra_camera_angles': %HELDOUT_CAMERA_ANGLES,
+        'uv_directory': %MULTIFACE_UV_DIR,
+        'coarse_mesh_directory': %MULTIFACE_UV_DIR,
+        'head_crop': %HEAD_CROP,
+        'head_crop_height': %HEAD_CROP_HEIGHT,
+        'head_crop_width': %HEAD_CROP_WIDTH,
+        'head_crop_offset_y': %HEAD_CROP_OFFSET_Y,
+        'deterministic_shuffle': False,
+        'training': None,
+        'require_segmentation': False,
+        'require_verts': True,
+      }
+    }
+  },
+]
