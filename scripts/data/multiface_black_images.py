@@ -8,8 +8,10 @@ stand in for the images: Sapiens labels about half of an all-black image as fore
 
 Images on disk, laid out as the release (<root>/<capture folder>/images/<sequence>/<camera>/<frame>.png):
   PYTHONPATH=$(pwd) conda run -n match python scripts/data/multiface_black_images.py images data/multiface
-The subset straight from the release, without storing it: each image archive of configs/data/multiface_subset.json
-is read as a stream. Per-archive results are kept in --cache, so a rerun resumes:
+The subset straight from the release, without downloading it: each image archive of configs/data/multiface_subset.json
+is read through HTTP range requests, its tar headers only, plus the images smaller than SMALL_IMAGE_BYTES. An
+all-black 2048x1334 PNG is 11.6 KB and a lit one 2.7 MB or more (#81), so only candidates are fetched and checked.
+Per-archive results are kept in --cache, so a rerun resumes:
   PYTHONPATH=$(pwd) conda run -n match python scripts/data/multiface_black_images.py release \
       configs/data/multiface_subset.json --cache experiments/multiface_black_images
 Both print a Markdown table: per subject, sequence and camera, the number of blank views and their frames.
@@ -19,7 +21,10 @@ import importlib.util
 import io
 import json
 import logging
+import http.client
 import tarfile
+import time
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +37,9 @@ from PIL import Image
 
 # Mean brightness (0..255) below which an image counts as all black (#79's rule)
 BLACK_MEAN = 1.0
+# Release images at most this large (bytes) are read and checked; larger ones are skipped as lit. All-black
+# 2048x1334 PNGs are 11.6 KB, lit ones 2.7 MB and up (#81)
+SMALL_IMAGE_BYTES = 1_000_000
 
 View = Tuple[str, str, str, str]  # subject, sequence, camera, frame
 
@@ -78,8 +86,82 @@ def scan_archive(fileobj) -> Tuple[List[View], int]:
     return blank, scanned
 
 
+def scan_archive_headers(fileobj) -> Tuple[List[View], int]:
+    """As `scan_archive`, for a seekable archive: walks the tar headers and reads only the images of at most
+    SMALL_IMAGE_BYTES, so a release archive is checked without downloading it."""
+    blank, scanned = [], 0
+    with tarfile.open(fileobj=fileobj, mode='r:') as tar:
+        for member in tar:
+            if not member.isfile() or not member.name.endswith('.png'):
+                continue
+            scanned += 1
+            if member.size <= SMALL_IMAGE_BYTES and _is_blank(io.BytesIO(tar.extractfile(member).read())):
+                blank.append(_view_of(PurePosixPath(member.name)))
+    return blank, scanned
+
+
+class HttpRangeReader(io.RawIOBase):
+    """A read-only, seekable file over HTTP range requests on one kept-alive connection: every read is one request.
+    A dropped connection is reopened and the request retried (`retries` times)."""
+
+    def __init__(self, url: str, timeout: float = 60, retries: int = 5):
+        super().__init__()
+        parts = urllib.parse.urlsplit(url)
+        self.host, self.path, self.scheme = parts.netloc, parts.path, parts.scheme
+        self.timeout, self.retries, self.pos, self.connection = timeout, retries, 0, None
+        self.size = int(self._request('HEAD', {})[1]['Content-Length'])
+
+    def _request(self, method: str, headers: dict):
+        for attempt in range(self.retries + 1):
+            try:
+                if self.connection is None:
+                    cls = http.client.HTTPSConnection if self.scheme == 'https' else http.client.HTTPConnection
+                    self.connection = cls(self.host, timeout=self.timeout)
+                self.connection.request(method, self.path, headers=headers)
+                response = self.connection.getresponse()
+                data = response.read()
+                if response.status >= 400:
+                    raise OSError(f'HTTP {response.status} for {self.path}')
+                return data, response.headers
+            except (OSError, http.client.HTTPException):
+                if self.connection is not None:
+                    self.connection.close()
+                self.connection = None
+                if attempt == self.retries:
+                    raise
+                time.sleep(2 ** attempt)
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+        super().close()
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        self.pos = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.size}[whence] + offset
+        return self.pos
+
+    def readinto(self, buffer):
+        end = min(self.pos + len(buffer), self.size)
+        if end <= self.pos:
+            return 0
+        data, _ = self._request('GET', {'Range': f'bytes={self.pos}-{end - 1}'})
+        buffer[:len(data)] = data
+        self.pos += len(data)
+        return len(data)
+
+
 def scan_release(subset_path: str, cache: Path, threads: int = 4) -> Tuple[List[View], int]:
-    """Every image archive of the subset, streamed from the release; results cached per archive in `cache`."""
+    """Every image archive of the subset, read from the release through range requests (`scan_archive_headers`);
+    results cached per archive in `cache` (the same results `scan_archive` gives on the whole stream)."""
     spec = importlib.util.spec_from_file_location('download_multiface', 'scripts/data/download_multiface.py')
     download = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(download)
@@ -96,8 +178,8 @@ def scan_release(subset_path: str, cache: Path, threads: int = 4) -> Tuple[List[
         if not out.exists():
             for attempt in range(3):
                 try:
-                    with urllib.request.urlopen(download.subject_url(subject, name), timeout=120) as response:
-                        blank, scanned = scan_archive(response)
+                    with HttpRangeReader(download.subject_url(subject, name)) as reader:
+                        blank, scanned = scan_archive_headers(reader)
                     break
                 except OSError as error:
                     logging.warning(f'{subject}/{name}: {error}; attempt {attempt + 1} of 3')
@@ -128,7 +210,7 @@ def main(argv=None):
     parser.add_argument('kind', choices=['images', 'release'])
     parser.add_argument('root', help='images: the folder of capture folders; release: the subset JSON')
     parser.add_argument('--processes', type=int, default=12, help='images: worker processes')
-    parser.add_argument('--threads', type=int, default=4, help='release: archives read at once')
+    parser.add_argument('--threads', type=int, default=16, help='release: archives read at once')
     parser.add_argument('--cache', default='experiments/multiface_black_images', help='release: per-archive results')
     args = parser.parse_args(argv)
     if args.kind == 'images':
