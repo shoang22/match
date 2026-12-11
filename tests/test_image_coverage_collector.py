@@ -115,3 +115,24 @@ def test_held_out_views_carry_the_renders_opacity():
     for camera in CAMERAS:
         assert torch.allclose(ctx.heldout[camera].alpha, torch.full((1, H, W), 0.5))
         assert torch.allclose(ctx.heldout[camera].pred, torch.full((3, H, W), 0.7))   # on white, as before
+
+
+def test_a_view_with_no_foreground_is_listed_as_unscored_and_left_out_of_its_cameras_summary():
+    # a blank frame of the Multiface release: the dataset takes its dark pixels out of the mask (#76, #79)
+    blank = view(CAMERAS[0], torch.ones(3, H, W), torch.zeros(3, H, W), torch.zeros(1, H, W), torch.ones(1, H, W))
+    ctxs = [context(0, FRAMES[0], [left_covered_view(CAMERAS[0], covered_cols=6, covered_error=0.1)]),
+            context(1, FRAMES[1], [blank])]
+
+    coverage = collect(ctxs)['coverage']
+
+    assert coverage['unscored_views'] == [
+        {'frame': FRAMES[1], 'camera': CAMERAS[0], 'reason': 'the mask has no foreground pixels'}]
+    assert all(math.isnan(v) for v in coverage['per_frame'][FRAMES[1]][CAMERAS[0]].values())
+    assert coverage['summary'][CAMERAS[0]]['uncovered']['mean'] == pytest.approx(0.4)
+    assert coverage['summary'][CAMERAS[0]]['psnr_covered']['mean'] == pytest.approx(20.0)
+
+
+def test_a_run_whose_views_all_have_foreground_lists_none_unscored():
+    coverage = collect([context(0, FRAMES[0], [left_covered_view(CAMERAS[0], covered_cols=6, covered_error=0.1)])])
+
+    assert coverage['coverage']['unscored_views'] == []
