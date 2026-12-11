@@ -58,7 +58,7 @@ VALIDATION_IDS_PATH = f'{asset_dir}/multiface/validation_ids.json'
 NUM_TRACKED_VERTS = 7306
 # Multiface's cameras run at 30 fps (arXiv 2207.11243). Checked against the release's audio (#74): subject 8870559's
 # 50 sentence sequences have 29.8-30.0 frames per second of their audio track, and SEN_a_good_morrow_to_you_my_boy
-# has 123 frames in 4.100 s.
+# has 123 frames in 4.100 s. tests/test_multiface_frame_rate.py repeats the check where the audio is on disk.
 CAMERA_FPS = 30
 # The Sapiens class that labels the zoom's padding and the studio background inside the masks in `sg_parts`: one of
 # the classes the training configs list in `noloss_masks` (the pretrained uv_res_1024 config, train_match.gin), so
