@@ -4,6 +4,10 @@ scripts/hopper/eval_sequence.sbatch runs eval_sequence from one config. The job 
 arguments) run it for fixed configs: eval_multiface_baseline.sbatch (pretrained per-frame MATCH on the four Multiface
 eval sequences, one array task each) and eval_temporal_init_cost.sbatch (temporal MATCH at initialization at the
 Hopper clip length on 8870559, block and sliding).
+
+eval_tce049.sbatch runs the TCE049 sequence evals of the no-regression check (#83), one array task per sequence, for
+the job files eval_tce049_baseline.sbatch (pretrained per-frame MATCH) and eval_tce049_temporal_init.sbatch (temporal
+MATCH at initialization at the Hopper clip length).
 """
 import re
 import shutil
@@ -22,6 +26,9 @@ HOPPER = REPO / 'scripts/hopper'
 JOB = HOPPER / 'eval_sequence.sbatch'
 BASELINE = HOPPER / 'eval_multiface_baseline.sbatch'
 COST = HOPPER / 'eval_temporal_init_cost.sbatch'
+TCE049 = HOPPER / 'eval_tce049.sbatch'
+TCE049_BASELINE = HOPPER / 'eval_tce049_baseline.sbatch'
+TCE049_TEMPORAL = HOPPER / 'eval_tce049_temporal_init.sbatch'
 HOPPER_TRAINING_CONFIG = 'configs/match/train_temporal_match_multiface_hopper.gin'
 EVAL_8870559 = 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
 # the four Multiface eval sequences (tests/test_multiface_sequence_eval.py checks what each evaluates)
@@ -267,3 +274,102 @@ def test_the_cost_job_writes_to_folders_no_earlier_submission_used(run_job):
         out_dirs.add(out_dir.removeprefix('OUT_DIR = ').strip("'"))
 
     assert not out_dirs & earlier
+
+
+# --- the TCE049 sequence evals (#83) ---
+
+EVAL_SEN = 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+EVAL_WINDOW = 'configs/match/eval_sequence_motion_TCE049.gin'
+# the 40-frame motion windows (configs/match/eval_sequence_motion_TCE049.gin) and their first frames
+WINDOWS = {'EXP_head001': '120842', 'GAZ_g010_400442_5_head_circles': '61406', 'EXP_free_face': '126792',
+           'EXP_cheek001': '97149', 'EXP_jaw001': '111971'}
+DIAGNOSTICS = ['raft_check', 'raft_check_3d', 'sliding', 'sliding_3d']
+
+
+def binding(bindings, name):
+    values = [b.split(' = ', 1)[1] for b in bindings if b.split(' = ', 1)[0] == name]
+    return values[-1] if values else None
+
+
+def tce049_task(run_job, task, *args, job=TCE049):
+    result, (call,), alloc = run_job(job, *args, SLURM_ARRAY_TASK_ID=str(task))
+    assert result.returncode == 0, result.stderr
+    (config,), bindings = gin_args(call)
+    return config, bindings, alloc
+
+
+def test_the_tce049_job_has_one_array_task_per_tce049_eval_sequence(run_job):
+    tasks = [tce049_task(run_job, task, 'out') for task in range(1 + len(WINDOWS))]
+
+    assert sbatch_option(TCE049, 'array') == f'0-{len(WINDOWS)}'
+    sen, *windows = tasks
+    assert sen[0] == EVAL_SEN
+    assert binding(sen[1], 'SEGMENT') is None  # the config's whole SEN_a_good_morrow_to_you_my_boy
+    assert {binding(b, 'SEGMENT'): binding(b, 'FIRST_FRAME') for c, b, _ in windows if c == EVAL_WINDOW} == {
+        f"'{segment}'": f"'{first}'" for segment, first in WINDOWS.items()}
+
+
+def test_the_tce049_job_scores_the_windows_without_the_motion_configs_diagnostics(run_job):
+    # the motion config turns on the stage-2 sliding diagnostic and the RAFT checks; the no-regression check needs
+    # what SEN_a_good_morrow's eval scores
+    for task in range(1, 1 + len(WINDOWS)):
+        _, bindings, _ = tce049_task(run_job, task, 'out')
+        for diagnostic in DIAGNOSTICS:
+            assert binding(bindings, f'build_metric_collectors.{diagnostic}') == 'False'
+
+
+def test_the_tce049_job_writes_each_sequence_to_its_own_folder_under_the_given_one(run_job):
+    out_dirs = [binding(tce049_task(run_job, task, 'experiments/x')[1], 'OUT_DIR')
+                for task in range(1 + len(WINDOWS))]
+
+    assert out_dirs[0] == "'experiments/x/SEN_a_good_morrow_to_you_my_boy'"
+    assert set(out_dirs[1:]) == {f"'experiments/x/{segment}'" for segment in WINDOWS}
+
+
+def test_the_tce049_job_passes_the_arguments_after_the_folder_to_every_task(run_job):
+    for task in (0, 1):
+        _, bindings, _ = tce049_task(run_job, task, 'out', '--gin_bindings', 'TEMPORAL = True')
+        assert binding(bindings, 'TEMPORAL') == 'True'
+
+
+def test_the_tce049_job_refuses_an_array_task_it_has_no_sequence_for_and_a_missing_folder(run_job):
+    for args, task in [(['out'], 1 + len(WINDOWS)), ([], 0)]:
+        result, calls, _ = run_job(TCE049, *args, SLURM_ARRAY_TASK_ID=str(task))
+        assert result.returncode != 0
+        assert calls == []
+
+
+def test_the_tce049_baseline_job_runs_pretrained_per_frame_match_on_every_tce049_sequence(run_job):
+    tasks = [tce049_task(run_job, task, job=TCE049_BASELINE) for task in range(1 + len(WINDOWS))]
+
+    assert sbatch_option(TCE049_BASELINE, 'array') == f'0-{len(WINDOWS)}'
+    out_dirs = {binding(bindings, 'OUT_DIR') for _, bindings, _ in tasks}
+    assert len(out_dirs) == 1 + len(WINDOWS)
+    for _, bindings, alloc in tasks:
+        assert not any(b.startswith(('TEMPORAL', 'MODEL_PATH', 'CKPT', 'Options.clip_length')) for b in bindings)
+        assert alloc == ['unset']  # as in the local runs it must reproduce
+
+
+def test_the_tce049_baseline_job_runs_on_a_whole_card():
+    # not a MIG slice: MIG has no graphics contexts for the EGL rendering of the coarse-mesh and orbit panels.
+    # The A100 40GB, or whichever whole card the queue starts sooner (#83 moves jobs to the H100 when it does).
+    gres, partition = sbatch_option(TCE049_BASELINE, 'gres'), sbatch_option(TCE049_BASELINE, 'partition')
+    assert (partition, gres) in [('gpuq', 'gpu:A100.40gb:1'), ('gpuq', 'gpu:A100.80gb:1'),
+                                 ('contrib-H100', 'gpu:H100.80gb:1')]
+
+
+def test_the_tce049_temporal_job_runs_temporal_match_at_initialization_at_the_hopper_clip_length(run_job):
+    clip_length = parsed_options(HOPPER_TRAINING_CONFIG).clip_length
+    config, bindings, alloc = tce049_task(run_job, 0, job=TCE049_TEMPORAL)
+
+    assert config == EVAL_SEN  # 40 frames: one window covers the whole segment
+    assert binding(bindings, 'TEMPORAL') == 'True'
+    assert binding(bindings, 'Options.clip_length') == str(clip_length)
+    assert binding(bindings, 'MODEL_PATH') is None and binding(bindings, 'CKPT') is None  # the per-frame weights
+    assert alloc == ['expandable_segments:True']
+    out_dir = binding(bindings, 'OUT_DIR')
+    assert out_dir.startswith("'experiments/match/eval_sequence/") and 'temporal_init' in out_dir
+
+
+def test_the_tce049_temporal_job_runs_on_one_80_gb_card():
+    assert sbatch_option(TCE049_TEMPORAL, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
