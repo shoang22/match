@@ -1,0 +1,16 @@
+# Per-frame MATCH trained on Multiface clips on Hopper (#86): the 2x2's cell "temporal attention off, trajectory smoothness
+# loss off" (#42), next to the temporal cells of configs/match/train_temporal_match_multiface_hopper.gin. From the repo
+# root on Hopper:
+#   sbatch scripts/hopper/train_temporal_match_multiface.sbatch configs/match/train_match_clips_multiface_hopper.gin
+#
+# The Hopper fine-tune without its temporal sublayers (configs/match/per_frame_match_on_clips.gin): only the offset head
+# trains, at its lower learning rate; the other spatial weights and Sapiens stay frozen. Everything else is the temporal
+# Hopper config's, included rather than copied: clips of 40 at 30 fps, the data, the held-out subjects, both validation
+# sets, the losses, and the step budget, checkpoint and validation frequencies. So a step budget or frequency set there
+# (#82) applies to these cells too. Training on Multiface clips keeps every cell of the 2x2 on the same data;
+# pretrained per-frame MATCH stays the separate baseline. The trajectory smoothness variant:
+# configs/match/train_match_clips_multiface_temporal_loss_hopper.gin.
+
+include 'configs/match/train_temporal_match_multiface_hopper.gin'
+include 'configs/match/per_frame_match_on_clips.gin'
+NAME = 'match_clips_multiface_hopper'
