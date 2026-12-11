@@ -86,3 +86,18 @@ def test_frames_without_a_prediction_are_left_out(capture, tmp_path):
 
     assert frame_ids[0] not in [r['frame'] for r in rows]
     assert len(rows) == sum(map(len, capture.frames.values())) - 1
+
+
+def test_the_subject_summary_takes_the_median_over_frames_per_subject_and_per_sequence():
+    rows = [dict(subject='A', sequence='s1', frame='1', median_mm=1.0, rigid_translation_mm=0.0),
+            dict(subject='A', sequence='s1', frame='2', median_mm=2.0, rigid_translation_mm=4.0),
+            dict(subject='A', sequence='s2', frame='3', median_mm=10.0, rigid_translation_mm=8.0),
+            dict(subject='B', sequence='s1', frame='1', median_mm=5.0, rigid_translation_mm=1.0)]
+
+    summary = coarse_mesh_error.summarize(rows, by=('subject',))
+    per_sequence = coarse_mesh_error.summarize(rows, by=('subject', 'sequence'))
+
+    assert summary == [dict(subject='A', frames=3, median_mm=2.0, rigid_translation_mm=4.0),
+                       dict(subject='B', frames=1, median_mm=5.0, rigid_translation_mm=1.0)]
+    assert per_sequence[:2] == [dict(subject='A', sequence='s1', frames=2, median_mm=1.5, rigid_translation_mm=2.0),
+                                dict(subject='A', sequence='s2', frames=1, median_mm=10.0, rigid_translation_mm=8.0)]

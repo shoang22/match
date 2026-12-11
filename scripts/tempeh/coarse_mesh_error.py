@@ -91,6 +91,22 @@ def frame_errors(capture_dir: Path, prediction_dir: Path, sequences: Optional[Li
     return rows
 
 
+def summarize(rows: List[Dict], by=('subject',)) -> List[Dict]:
+    """The median over frames of every numeric column, per group of `by` columns, in first-seen order."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(tuple(row[k] for k in by), []).append(row)
+    numeric = [k for k, v in rows[0].items() if isinstance(v, float)]
+    return [dict(zip(by, key), frames=len(group), **{k: float(np.median([r[k] for r in group])) for k in numeric})
+            for key, group in groups.items()]
+
+
+def markdown_table(rows: List[Dict]) -> str:
+    cells = [[f'{v:.1f}' if isinstance(v, float) else str(v) for v in row.values()] for row in rows]
+    return '\n'.join(['| ' + ' | '.join(rows[0]) + ' |', '|' + '---|' * len(rows[0])] +
+                     ['| ' + ' | '.join(c) + ' |' for c in cells])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--captures', required=True, help='Folder holding the m--*--GHS capture folders.')
@@ -112,6 +128,9 @@ def main(argv=None):
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+    print(markdown_table(summarize(rows)))
+    print()
+    print(markdown_table(summarize(rows, by=('subject', 'sequence'))))
 
 
 if __name__ == '__main__':
