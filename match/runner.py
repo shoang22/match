@@ -519,6 +519,8 @@ class MatchRunner:
                     + f"loss: {logs['training/loss']:.4f}, step_duration:"
                     f" {logs['training/step_duration']:.2e}, lr:"
                     f" {logs['training/lr']:.2e}"
+                    + "".join(f", {k.split('/')[-1]}: {logs[k]:.2f}" for k in
+                              ("Resources/GPU/peak_allocated(GB)", "Resources/GPU/peak_reserved(GB)") if k in logs)
                 )
                 self.tracker.log(
                     logs,
