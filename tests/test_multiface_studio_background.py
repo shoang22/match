@@ -152,3 +152,29 @@ def test_the_image_metrics_ignore_a_white_render_of_the_studio_background_but_no
 
     assert white_at(inner(BACKGROUND_BAND)) == pytest.approx(score(real.clone(), real, mask))
     assert white_at(inner(RIGHT_HAIR, margin=2)) != pytest.approx(score(real.clone(), real, mask))
+
+
+# --- TEMPEH ---
+
+def scaled(region, scale_y, scale_x, margin=3):
+    """`region` of the native view at a sample's size, without a margin at its edges."""
+    rows, cols = region
+    return (slice(round(rows.start * scale_y) + margin, round(rows.stop * scale_y) - margin),
+            slice(round(cols.start * scale_x) + margin, round(cols.stop * scale_x) - margin))
+
+
+def test_tempehs_multiface_config_reads_the_masks_as_its_stored_predictions_did(capture, tmp_path, monkeypatch):
+    """The stored TEMPEH predictions (#71) were made before #76, with the Sapiens masks as they are on disk. Rerunning
+    the shipped config must black out the same pixels, so it keeps the studio background inside the masks."""
+    from test_tempeh_dataset_registry import REPO_ROOT, dataset_registry, parse_shipped_config
+    _, args = parse_shipped_config(REPO_ROOT / 'configs/tempeh/save_predictions_multiface.yml', monkeypatch,
+                                   data_dir=str(capture.root), mask_dir=str(capture.mask_dir),
+                                   out_dir=str(tmp_path / 'out'))
+
+    (dataset,) = dataset_registry.build_datasets(dataset_registry.dataset_specs_from_args(args))
+
+    sample = dataset[0]
+    _, height, width = sample['mask'].shape[-3:]
+    band = scaled(BACKGROUND_BAND, height / synth.NATIVE_HEIGHT, width / synth.NATIVE_WIDTH)
+    for view in range(sample['mask'].shape[0]):
+        assert (sample['mask'][view, 0][band] == 1).all(), view

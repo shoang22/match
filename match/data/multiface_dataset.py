@@ -32,7 +32,8 @@ so each such pixel would cost nearly the full error in the image losses and the 
 backgrounds make the same pixels cheap). `studio_background` finds them in each view, and the dataset takes them out
 of `mask` and labels them NOLOSS_SEGMENTATION_CLASS in `sg_parts`, as it does the zoom's padding: the image losses
 skip them through `noloss_masks`, and the sequence evaluation's image metrics, which average over `mask`, skip them
-too.
+too. `remove_studio_background=False` reads the masks as they are on disk, as TEMPEH's stored predictions saw them
+(configs/tempeh/save_predictions_multiface.yml).
 
 TEMPEH's UV maps (`uv_directory`, #71) are read as they are, not zoomed: TEMPEH renders them with the cameras of
 its own samples from this dataset, which are already zoomed (configs/tempeh/save_predictions_multiface.yml).
@@ -133,13 +134,16 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         mask_directory: root of the foreground masks, see the module docstring. Required.
         sapiens_segmentation_directory: root of the Sapiens part segmentations, same layout. Optional.
         segment: if given, keep only the frames of this sequence (as Ava-256's `segment`), before frame_stride.
+        remove_studio_background: take the studio background inside the masks out of `mask` and out of the image
+            losses (#76, see the module docstring). False reads the masks as they are on disk.
     """
 
     SCALE_FACTOR = np.array(1. / 1000, dtype=np.float32)
     SCENE_CENTER = np.array([0.0108, 0.0094, 1.0068], dtype=np.float32)
 
     def __init__(self, capture: MultifaceCapture, mask_directory: Optional[str] = None,
-                 sapiens_segmentation_directory: str = '', segment: Optional[str] = None, **kwargs):
+                 sapiens_segmentation_directory: str = '', segment: Optional[str] = None,
+                 remove_studio_background: bool = True, **kwargs):
         if not mask_directory:
             raise ValueError('The Multiface dataset requires `mask_directory`: the release has no foreground masks '
                              '(see match/data/multiface_dataset.py for the layout).')
@@ -147,6 +151,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         self.segmentation_dir = (Path(sapiens_segmentation_directory) / capture.folder_name()
                                  if sapiens_segmentation_directory else None)
         self.segment = segment  # set before super().__init__, which calls load_metadata
+        self.remove_studio_background = remove_studio_background
         self._last_view = {}
         self.original2cleaned_vert_mapping = np.load(f'{asset_dir}/ava256/original_2_cleaned_vertmapping.npy')
         with open(SEGMENTATION_LABELS_PATH, 'r') as f:
@@ -413,7 +418,10 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         return self._view_path(self.mask_dir, frame_id, camera_id)
 
     def _studio_background(self, frame_id: str, camera_id: str, shape: Tuple[int, int]) -> np.ndarray:
-        """The view's studio background inside the mask (`studio_background`), HxW bool at `shape`."""
+        """The view's studio background inside the mask (`studio_background`), HxW bool at `shape`; none if the
+        dataset keeps it (`remove_studio_background=False`)."""
+        if not self.remove_studio_background:
+            return np.zeros(shape, bool)
         view = self._view(frame_id, camera_id)
         if 'studio_background' not in view:
             image = self._native_image(frame_id, camera_id)
@@ -430,7 +438,8 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         return self._zoomed(np.ascontiguousarray(arr[..., None]), camera_id, cv2.INTER_NEAREST, border_value)
 
     def load_fg_mask(self, frame_id: str, camera_id: str) -> np.ndarray:
-        """The foreground mask without the studio background it took in, zoomed like the image."""
+        """The foreground mask without the studio background it took in (unless the dataset keeps it), zoomed like
+        the image."""
         mask = self._read_single_channel(self._mask_path(frame_id, camera_id))
         mask[self._studio_background(frame_id, camera_id, mask.shape)] = 0
         return self._zoomed_single_channel(mask, camera_id)
