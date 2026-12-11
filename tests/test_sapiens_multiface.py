@@ -16,6 +16,7 @@ import pytest
 from PIL import Image
 
 import synthetic_multiface as synth
+from fake_sapiens_checkpoint import export_fake_checkpoint
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'sapiens' / 'segment_multiface.py'
 
@@ -173,10 +174,8 @@ def test_a_finished_subject_gets_contact_sheets_of_one_frame_across_its_cameras(
 
 
 def test_cli_segments_the_subset_with_a_checkpoint_including_a_last_batch_of_one(capture, tmp_path):
-    from test_sapiens_capture_masks import _export_fake_checkpoint  # batch dimension 2..32, as the real .pt2's
-
     checkpoint = tmp_path / 'fake seg.pt2'
-    _export_fake_checkpoint(checkpoint)
+    export_fake_checkpoint(checkpoint)  # batch dimension 2..32, as the real .pt2's
     camera = synth.SLOT_CAMERAS[0]
     subset = write_subset(tmp_path / 'subset.json',
                           {'6795937': {'sequences': ['SEN_first_sentence'], 'cameras': [camera]}})
@@ -335,7 +334,7 @@ def test_each_camera_is_zoomed_to_ava_256s_focal_length_about_its_principal_poin
     generate(capture, tmp_path, {'6795937': {'sequences': ['SEN_second_sentence'], 'cameras': cameras}}, segment,
              batch_size=1)
 
-    ava_focal_per_image_height = 1950 / 786  # Ava-256's cameras in MATCH's 786-row images
+    ava_focal_per_image_height = segment_multiface.ava_framing.AVA_FOCAL_PER_IMAGE_HEIGHT  # the dataset's, too
     expected = []
     for _ in capture.frames['SEN_second_sentence']:
         for camera in cameras:
