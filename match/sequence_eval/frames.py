@@ -121,7 +121,8 @@ class SequenceFrames(torch.utils.data.Dataset):
     """Item i is the sample of the i-th evaluated frame, with exactly the configured held-out cameras as extra cameras.
 
     With no held-out cameras (a flicker-only run) samples have no 'extra_*' keys, and `fixed_view_input_camera`
-    must be an input on every frame. Raises instead of retrying another frame, so it is safe to use in a DataLoader.
+    must be an input on every frame. 'blank' (and 'extra_blank') flag the views whose image is blank
+    (`is_blank_view`), which the dataset passes on as views that saw nothing. Raises instead of retrying another frame, so it is safe to use in a DataLoader.
     """
 
     def __init__(self, capture, heldout_camera_ids, fixed_view_input_camera=None):
@@ -150,6 +151,10 @@ class SequenceFrames(torch.utils.data.Dataset):
                     f'{capture.extra_camera_angles}, expected the held-out cameras {self.heldout_camera_ids}')
             self._check_input_uvs(frame, inputs)
             sample = capture.fetch_data_from_disk(frame_id=frame, camera_ids=inputs, extra_camera_ids=extras)
+            # which views are blank (all black, #89), read after the views so the capture has them at hand
+            sample['blank'] = torch.tensor([capture.is_blank_view(frame, c) for c in inputs])
+            if extras:
+                sample['extra_blank'] = torch.tensor([capture.is_blank_view(frame, c) for c in extras])
         except data_util.SkippableError as e:
             raise FrameLoadError(f'frame {frame} of {capture.dir} failed to load: {e}') from e
         extra_cameras = [str(c) for c in sample['extra_camera'].tolist()] if 'extra_camera' in sample else []

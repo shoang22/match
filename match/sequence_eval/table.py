@@ -5,9 +5,9 @@
 Columns: the texture filter's sigma in frames (empty for plain per-frame MATCH), image quality on the held-out
 cameras (mean over cameras of each camera's mean over frames), the share of the mask the Gaussians don't cover and the
 PSNR where they do (metrics.ImageCoverage), the number of held-out views it could not score (blank frames,
-metrics.ImageMetrics), flicker and flow-aligned error of the prediction with the real footage's in brackets, geometric
-jitter (final), correspondence error on the face skin and its frame-to-frame motion error, and the run's wall time and
-peak allocated GPU memory.
+metrics.ImageMetrics), the frames with a blank input view (metrics.BlankViews), flicker and flow-aligned error of the
+prediction with the real footage's in brackets, geometric jitter (final), correspondence error on the face skin and its
+frame-to-frame motion error, and the run's wall time and peak allocated GPU memory.
 A cell is empty where the run has no such section (no registered meshes, a flicker-only run, older code).
 """
 import argparse
@@ -16,7 +16,7 @@ import statistics
 from pathlib import Path
 
 COLUMNS = ['sequence', 'frames', 'texture filter sigma', 'PSNR', 'SSIM', 'LPIPS', 'uncovered', 'PSNR covered',
-           'unscored views',
+           'unscored views', 'frames with blank inputs',
            'raw flicker (real)', 'flow-aligned error (real)', 'jitter mm', 'correspondence error, skin mm',
            'its motion error, skin mm', 'wall time min', 'peak GPU GiB']
 FORMATS = {'PSNR': '{:.2f}', 'SSIM': '{:.3f}', 'LPIPS': '{:.3f}', 'uncovered': '{:.1%}', 'PSNR covered': '{:.2f}',
@@ -50,6 +50,7 @@ def run_row(metrics: dict) -> dict:
             row[column] = statistics.fmean(coverage[c][key]['mean'] for c in covered_cameras)
     if 'unscored_views' in metrics:
         row['unscored views'] = len(metrics['unscored_views'])
+    row['frames with blank inputs'] = _get(metrics, 'blank_views', 'frames_with_blank_inputs')
     temporal = _get(metrics, 'temporal', 'summary')
     for column, key in [('raw flicker (real)', 'raw_flicker'), ('flow-aligned error (real)', 'flow_aligned_error')]:
         prediction, real = _get(temporal, 'prediction', key, 'mean'), _get(temporal, 'real', key, 'mean')

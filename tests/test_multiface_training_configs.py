@@ -96,20 +96,47 @@ def test_the_fine_tune_lists_the_heldout_subjects_and_never_trains_on_them(tmp_p
   assert multiface_subjects_kept(dataset, everyone, tmp_path) == everyone - heldout
 
 
+def validation_sets(opt) -> dict:
+  return {val['name']: val for val in opt.val_loader_params}
+
+
+HELDOUT_VALIDATION, TRAINING_VALIDATION = 'multiface_val', 'multiface_train'
+
+
 def test_validation_scores_clips_of_the_heldout_subjects_at_the_training_frame_rate(tmp_path):
   opt = parsed_options(CONFIG)
   train = train_dataset(opt)
   heldout, everyone = set(subset()['heldout_subjects']), set(subset()['subjects'])
+  val = validation_sets(opt)[HELDOUT_VALIDATION]
+  dataset = val['kwargs']['dataset_kwargs']
 
-  assert opt.val_loader_params
-  for val in opt.val_loader_params:
-    dataset = val['kwargs']['dataset_kwargs']
-    assert val['cls'] == 'multiface'
-    assert multiface_subjects_kept(dataset, everyone, tmp_path) == heldout
-    assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
-        train['clip_length'], train['clip_stride'], 1)
-    # checkpoints are not chosen on the sequence that evaluates them
-    assert subset()['evaluation']['sequence'] in dataset['skip_sequences']
+  assert val['cls'] == 'multiface'
+  assert multiface_subjects_kept(dataset, everyone, tmp_path / 'subjects') == heldout
+  assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
+      train['clip_length'], train['clip_stride'], 1)
+  # checkpoints are not chosen on the sequence that evaluates them
+  assert subset()['evaluation']['sequence'] in dataset['skip_sequences']
+
+
+def test_validation_scores_training_subject_clips_next_to_the_heldout_ones(tmp_path):
+  # 13 subjects can overfit (#77): the gap between training and held-out subjects is logged on the same schedule,
+  # on clips like the training ones, and every pass scores the same clips
+  opt = parsed_options(CONFIG)
+  train = train_dataset(opt)
+  everyone = set(subset()['subjects'])
+  sets = validation_sets(opt)
+  dataset = sets[TRAINING_VALIDATION]['kwargs']['dataset_kwargs']
+
+  assert set(sets) == {HELDOUT_VALIDATION, TRAINING_VALIDATION}
+  assert sets[TRAINING_VALIDATION]['cls'] == 'multiface'
+  assert multiface_subjects_kept(dataset, everyone, tmp_path) == multiface_subjects_kept(train, everyone, tmp_path)
+  assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
+      train['clip_length'], train['clip_stride'], 1)
+  for k in ('root_path', 'mask_directory', 'sapiens_segmentation_directory', 'uv_directory', 'coarse_mesh_directory',
+            'require_segmentation', 'camera_angles', 'head_crop', 'height', 'width'):
+    assert dataset[k] == sets[HELDOUT_VALIDATION]['kwargs']['dataset_kwargs'][k], k
+  for val in sets.values():
+    assert val['kwargs']['dataset_kwargs']['deterministic_shuffle']
 
 
 def test_the_fine_tune_trains_without_the_trajectory_smoothness_loss():

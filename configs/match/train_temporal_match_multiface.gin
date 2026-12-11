@@ -31,6 +31,13 @@ CLIP_STRIDE = 1
 HELDOUT_SUBJECTS = ['8870559', '5372021', '002645310']
 # The subset's training subjects. The two other capture folders under data/multiface (5067077, 002539136) hold metadata
 # only: their world frames are turned away from the face, so they are out of the subset.
+# 6674443 stays in although TEMPEH's coarse mesh is a median 12.9 mm from his registered mesh (3.5-6.6 mm on every other
+# subset subject; scripts/tempeh/coarse_mesh_error.py, #81): the whole mesh sits about 11 mm behind his head, the same
+# in every frame of all four sentences. His masks, his head's position and its orientation don't cause it (TEMPEH reruns
+# with each changed stay at 12.5-12.9 mm), so no regenerated data fixes it. The bias is static: the coarse mesh's
+# frame-to-frame motion error is within the other subjects' range (0.32 mm against 0.11-0.31 mm), and pretrained MATCH
+# renders his held-out views as well as the others'. Only the geometry losses (against the registered mesh, weight 1e-3)
+# see the offset. Dropping him is one edit here.
 MULTIFACE_TRAIN_SUBJECTS = ['002914589', '6795937', '6674443', '2183941', '002643814', '7889059', '002757580', '002421669']
 # The held-out subjects' evaluation sentence (configs/data/multiface_subset.json `evaluation`), kept out of validation so
 # that checkpoints are not chosen on the sequence that evaluates them. Validation uses their other sentence.
@@ -101,6 +108,7 @@ Options:
   }
   # Validation on the held-out subjects' validation sentence, in clips at the training clip length and stride, so that
   # checkpoints are chosen on clips like the training ones (MatchRunner.evaluate_on_valset scores clip batches).
+  # Each set scores max_val_steps clips per pass.
   val_loader_params = [
     {
       'name': 'multiface_val',
@@ -130,6 +138,42 @@ Options:
           'training': False,
           'only_subjects': %HELDOUT_SUBJECTS,
           'skip_sequences': [%MULTIFACE_EVAL_SEQUENCE],
+          'deterministic_shuffle': True,
+        }
+      }
+    },
+    # The same scores on clips of the training subjects, on the same schedule, so that the gap between training and
+    # held-out subjects shows in the curves (13 subjects can overfit, #77). These clips come from the training
+    # sequences; the deterministic shuffle spreads the max_val_steps clips over the subjects and keeps them the same in
+    # every pass. Not for choosing checkpoints.
+    {
+      'name': 'multiface_train',
+      'cls': 'multiface',
+      'kwargs': {
+        'dataloader_kwargs': {
+          'batch_size': 1,
+          'num_workers': 2,
+        },
+        'dataset_kwargs': {
+          'root_path': %MULTIFACE_ROOT,
+          'mask_directory': %MULTIFACE_MASK_DIR,
+          'sapiens_segmentation_directory': %MULTIFACE_SEGMENTATION_DIR,
+          'require_segmentation': True,
+          'uv_directory': %MULTIFACE_UV_DIR,
+          'coarse_mesh_directory': %MULTIFACE_UV_DIR,
+          'height': %AVA_HEIGHT,
+          'width': %AVA_WIDTH,
+          'camera_angles': %AVA_CAMERA_ANGLES,
+          'frame_stride': 1,
+          'clip_length': %CLIP_LENGTH,
+          'clip_stride': %CLIP_STRIDE,
+          'head_crop': %HEAD_CROP,
+          'head_crop_height': %HEAD_CROP_HEIGHT,
+          'head_crop_width': %HEAD_CROP_WIDTH,
+          'head_crop_offset_y': %HEAD_CROP_OFFSET_Y,
+          'training': True,
+          'only_subjects': %MULTIFACE_TRAIN_SUBJECTS,
+          'exclude_subjects': %HELDOUT_SUBJECTS,
           'deterministic_shuffle': True,
         }
       }
