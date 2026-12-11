@@ -27,6 +27,8 @@ JOB = HOPPER / 'eval_sequence.sbatch'
 BASELINE = HOPPER / 'eval_multiface_baseline.sbatch'
 COST = HOPPER / 'eval_temporal_init_cost.sbatch'
 TCE049 = HOPPER / 'eval_tce049.sbatch'
+TCE049_BASELINE = HOPPER / 'eval_tce049_baseline.sbatch'
+TCE049_TEMPORAL = HOPPER / 'eval_tce049_temporal_init.sbatch'
 HOPPER_TRAINING_CONFIG = 'configs/match/train_temporal_match_multiface_hopper.gin'
 EVAL_8870559 = 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
 # the four Multiface eval sequences (tests/test_multiface_sequence_eval.py checks what each evaluates)
@@ -257,3 +259,36 @@ def test_the_tce049_job_refuses_an_array_task_it_has_no_sequence_for_and_a_missi
         result, calls, _ = run_job(TCE049, *args, SLURM_ARRAY_TASK_ID=str(task))
         assert result.returncode != 0
         assert calls == []
+
+
+def test_the_tce049_baseline_job_runs_pretrained_per_frame_match_on_every_tce049_sequence(run_job):
+    tasks = [tce049_task(run_job, task, job=TCE049_BASELINE) for task in range(1 + len(WINDOWS))]
+
+    assert sbatch_option(TCE049_BASELINE, 'array') == f'0-{len(WINDOWS)}'
+    out_dirs = {binding(bindings, 'OUT_DIR') for _, bindings, _ in tasks}
+    assert len(out_dirs) == 1 + len(WINDOWS)
+    for _, bindings, alloc in tasks:
+        assert not any(b.startswith(('TEMPORAL', 'MODEL_PATH', 'CKPT', 'Options.clip_length')) for b in bindings)
+        assert alloc == ['unset']  # as in the local runs it must reproduce
+
+
+def test_the_tce049_baseline_job_runs_on_a_whole_a100():
+    # not a MIG slice: MIG has no graphics contexts for the EGL rendering of the coarse-mesh and orbit panels
+    assert sbatch_option(TCE049_BASELINE, 'gres') in ('gpu:A100.40gb:1', 'gpu:A100.80gb:1')
+
+
+def test_the_tce049_temporal_job_runs_temporal_match_at_initialization_at_the_hopper_clip_length(run_job):
+    clip_length = parsed_options(HOPPER_TRAINING_CONFIG).clip_length
+    config, bindings, alloc = tce049_task(run_job, 0, job=TCE049_TEMPORAL)
+
+    assert config == EVAL_SEN  # 40 frames: one window covers the whole segment
+    assert binding(bindings, 'TEMPORAL') == 'True'
+    assert binding(bindings, 'Options.clip_length') == str(clip_length)
+    assert binding(bindings, 'MODEL_PATH') is None and binding(bindings, 'CKPT') is None  # the per-frame weights
+    assert alloc == ['expandable_segments:True']
+    out_dir = binding(bindings, 'OUT_DIR')
+    assert out_dir.startswith("'experiments/match/eval_sequence/") and 'temporal_init' in out_dir
+
+
+def test_the_tce049_temporal_job_runs_on_one_80_gb_card():
+    assert sbatch_option(TCE049_TEMPORAL, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
