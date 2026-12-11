@@ -72,15 +72,17 @@ def test_the_fine_tune_keeps_the_zoom_padding_and_the_pretrained_body_parts_out_
 
 
 def multiface_subjects_kept(dataset_kwargs, subjects, root) -> set[str]:
-  """The subjects among `subjects` that the Multiface dataset keeps with `dataset_kwargs`'s subject split."""
-  from match.data.multiface_dataset import MultifaceMultiCaptureDataset
-  for i, sid in enumerate(sorted(subjects)):
-    (root / f'm--20180101--{i:04d}--{sid}--GHS').mkdir(parents=True, exist_ok=True)
-  captures, dirs = MultifaceMultiCaptureDataset.folder_parser(str(root), training=dataset_kwargs.get('training'))
-  captures, _ = MultifaceMultiCaptureDataset.filter_captures(
-      str(root), captures, dirs, exclude_subjects=dataset_kwargs.get('exclude_subjects', []),
-      only_subjects=dataset_kwargs.get('only_subjects', []))
-  return {c.sid for c in captures}
+  """The subjects among `subjects` that the Multiface dataset keeps with `dataset_kwargs`'s subject split: one synthetic
+  one-frame capture per subject, built through the registry, read by indexing."""
+  import synthetic_multiface as synth
+  from match import data
+  for subject in sorted(subjects):
+    synth.write_capture(root / 'multiface', root / 'masks', subject=subject, sequences={'SEN_first_sentence': 1})
+  split = {k: dataset_kwargs[k] for k in ('training', 'exclude_subjects', 'only_subjects') if k in dataset_kwargs}
+  dataset = data.get_dataset_cls('multiface')(
+      root_path=str(root / 'multiface'), mask_directory=str(root / 'masks'), height=128, width=83,
+      camera_angles=synth.AVA_CAMERA_ANGLES, require_segmentation=False, **split)
+  return {dataset[i]['subject'] for i in range(len(dataset))}
 
 
 @pytest.mark.parametrize('training', [True, None], ids=['split', 'no-split'])
