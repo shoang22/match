@@ -4,7 +4,7 @@
 
 Each run folder is one sequence evaluation (eval_sequence.out_dir) of per-frame MATCH, with or without the texture
 filter; plain per-frame MATCH is the curve's sigma 0 end. Writes <prefix>.json (one point per run, plus the mean over
-the sequences of every sigma that all of them have) and <prefix>.png: one column per sequence and one for the mean,
+the sequences of every sigma that all of them have) and <prefix>.png: one column per sequence and, for several, one for the mean,
 LPIPS on the held-out cameras against raw flicker (top row) and against flow-aligned error (bottom row), with the real
 footage's value as a dashed line. Lower left is better on both axes.
 """
@@ -60,8 +60,9 @@ def plot(points: list[dict], mean: list[dict], path):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    columns = [(s, [p for p in points if p['sequence'] == s]) for s in sorted({p['sequence'] for p in points})]
-    if mean:
+    columns = [(s.split(' ')[0], [p for p in points if p['sequence'] == s])  # titled by subject
+               for s in sorted({p['sequence'] for p in points})]
+    if mean and len(columns) > 1:
         columns.append((mean[0]['sequence'], mean))
     fig, axes = plt.subplots(len(FLICKER), len(columns), figsize=(3.6 * len(columns), 6.4), squeeze=False)
     for col, (title, column) in enumerate(columns):
