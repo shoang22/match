@@ -169,6 +169,9 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
     # RAFT for the temporal metrics runs on the CPU (~2.5 s per pair): the model still holds the GPU.
     collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
+    if plan.heldout_camera_ids:
+        # what the masked image quality is made of: the mask MATCH's Gaussians don't reach, and the quality where they do
+        collectors.insert(1, seq_metrics.ImageCoverage())
     if correspondence is not None:
         collectors.append(correspondence)
     check = None
