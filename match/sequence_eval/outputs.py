@@ -114,7 +114,7 @@ class GridVideoWriter:
         written = sorted(self.frames_dir.glob('*.jpg'))
         if len(written) != self.n_frames:
             raise RuntimeError(f'{self.video_path}: expected {self.n_frames} frames, got {len(written)} in {self.frames_dir}')
-        frames_to_video(self.frames_dir, self.video_path, fps=self.fps, pix_fmt=VIDEO_PIX_FMT)
+        self.encoder = frames_to_video(self.frames_dir, self.video_path, fps=self.fps, pix_fmt=VIDEO_PIX_FMT)
         return self.video_path
 
 

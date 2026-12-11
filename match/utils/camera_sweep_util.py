@@ -4,7 +4,12 @@ Shared by scripts/match/save_camera_sweeps.py and the sequence evaluation run.
 """
 import math
 import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
 
+import cv2
 import ffmpeg
 import numpy as np
 import torch
@@ -119,24 +124,65 @@ def frames_to_video(frames_dir, video_path, fps, pix_fmt=None):
     """
     Encodes all *.jpg files in frames_dir (in file-name order) into a video at
     video_path with the given frame rate, overwriting an existing file. Deletes
-    frames_dir afterwards.
+    frames_dir afterwards. Returns which encoder it used.
     pix_fmt: output pixel format, e.g. 'yuv420p' for players that don't handle
     the full-range yuvj420p that ffmpeg picks for JPEG input by default (None).
-    Raises RuntimeError with the end of ffmpeg's own error output if encoding
-    fails, and keeps frames_dir so the frames can be encoded again.
+    Encodes with the ffmpeg on PATH. If there is none, or it fails, prints why
+    (its exit status or signal, and the end of its error output) and encodes
+    MPEG-4 (mp4v, yuv420p) with the FFmpeg bundled in OpenCV instead: #79's
+    Hopper GPU node has no ffmpeg, and its ffmpeg module died without a word.
+    If that fails too, raises RuntimeError with both reasons and keeps
+    frames_dir so the frames can be encoded again.
     """
-    output_kwargs = {} if pix_fmt is None else {'pix_fmt': pix_fmt}
-    try:
-      (
-        ffmpeg
-        .input(f'{frames_dir}/*.jpg', pattern_type='glob', framerate=fps)
-        .output(f'{video_path}', **output_kwargs)
-        .overwrite_output()
-        .global_args('-loglevel', 'error')
-        .run(capture_stderr=True)
-      )
-    except ffmpeg.Error as e:
-      stderr = (e.stderr or b'').decode(errors='replace').strip()[-2000:]
-      raise RuntimeError(f'ffmpeg ({shutil.which("ffmpeg")}) could not encode {frames_dir} into {video_path}; '
-                         f'the frames are kept. ffmpeg said:\n{stderr}') from e
+    ffmpeg_failure = _encode_with_ffmpeg(frames_dir, video_path, fps, pix_fmt)
+    if ffmpeg_failure is None:
+      encoder = f'ffmpeg ({shutil.which("ffmpeg")})'
+    else:
+      print(f'frames_to_video: {ffmpeg_failure}; encoding {video_path} with OpenCV instead', file=sys.stderr)
+      try:
+        encoder = _encode_with_opencv(frames_dir, video_path, fps)
+      except Exception as e:
+        raise RuntimeError(f'could not encode {frames_dir} into {video_path}; the frames are kept. '
+                           f'{ffmpeg_failure}. OpenCV {cv2.__version__}: {e}') from e
     shutil.rmtree(frames_dir)
+    return encoder
+
+
+def _encode_with_ffmpeg(frames_dir, video_path, fps, pix_fmt):
+    """None on success, else why the ffmpeg on PATH did not encode the video."""
+    ffmpeg_path = shutil.which('ffmpeg')
+    if ffmpeg_path is None:
+      return 'no ffmpeg on PATH'
+    output_kwargs = {} if pix_fmt is None else {'pix_fmt': pix_fmt}
+    args = (
+      ffmpeg
+      .input(f'{frames_dir}/*.jpg', pattern_type='glob', framerate=fps)
+      .output(f'{video_path}', **output_kwargs)
+      .overwrite_output()
+      .global_args('-loglevel', 'error')
+      .compile(cmd=ffmpeg_path)
+    )
+    result = subprocess.run(args, capture_output=True)
+    if result.returncode == 0:
+      return None
+    if result.returncode < 0:
+      status = f'killed by {signal.Signals(-result.returncode).name}'
+    else:
+      status = f'exit status {result.returncode}'
+    stderr = result.stderr.decode(errors='replace').strip()[-2000:]
+    return f'ffmpeg ({ffmpeg_path}) failed with {status}; it said:\n{stderr}'
+
+
+def _encode_with_opencv(frames_dir, video_path, fps):
+    """Encodes the frames as MPEG-4 Part 2 (mp4v) with OpenCV's bundled FFmpeg (no H.264 there). Returns its name."""
+    frames = sorted(Path(frames_dir).glob('*.jpg'))
+    height, width = cv2.imread(str(frames[0])).shape[:2]
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*'mp4v'), fps, (width, height))
+    if not writer.isOpened():
+      raise RuntimeError(f'its mp4v writer did not open {video_path}')
+    try:
+      for frame in frames:
+        writer.write(cv2.imread(str(frame)))
+    finally:
+      writer.release()
+    return f'OpenCV {cv2.__version__} (its own FFmpeg, mp4v)'
