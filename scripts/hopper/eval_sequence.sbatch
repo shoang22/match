@@ -41,6 +41,10 @@ done
 # GPU nodes have no git: `hop submit` passes the commit it checked out as HOPPER_SHA.
 echo "commit ${HOPPER_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)} on $(hostname), data in $root"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+# gsplat builds its CUDA kernels on first use: one build per GPU architecture (as the training job, #82), so A100 and
+# H100 jobs don't load each other's.
+cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1)
+export TORCH_EXTENSIONS_DIR="$HOME/.cache/torch_extensions/sm_${cap//./}"
 
 config=$1
 shift

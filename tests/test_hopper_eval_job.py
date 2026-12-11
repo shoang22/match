@@ -37,8 +37,10 @@ def run_job(tmp_path):
     (home / 'miniforge/bin/activate').write_text(ACTIVATE)
     executable(home / 'env/bin/torchrun',
                '#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/torchrun_args"\necho "--" >> "$HOME/torchrun_args"\n'
-               'echo "${PYTORCH_CUDA_ALLOC_CONF:-unset}" >> "$HOME/alloc_conf"\n')
-    executable(home / 'env/bin/nvidia-smi', '#!/bin/sh\necho "NVIDIA A100-SXM4-80GB"\n')
+               'echo "${PYTORCH_CUDA_ALLOC_CONF:-unset}" >> "$HOME/alloc_conf"\n'
+               'echo "${TORCH_EXTENSIONS_DIR:-unset}" > "$HOME/extensions_dir"\n')
+    executable(home / 'env/bin/nvidia-smi',
+               '#!/bin/sh\ncase "$*" in *compute_cap*) echo 8.0 ;; *) echo "NVIDIA A100-SXM4-80GB" ;; esac\n')
     executable(home / 'env/bin/ffmpeg', '#!/bin/sh\n')
     (checkout / 'scripts').mkdir(parents=True)
     (checkout / 'scripts/hopper').symlink_to(HOPPER)
@@ -97,6 +99,15 @@ def test_the_job_links_data_assets_and_experiments_from_scratch(run_job, tmp_pat
     assert result.returncode == 0, result.stderr
     for d in ['data', 'assets', 'experiments']:
         assert (tmp_path / 'checkout' / d).resolve() == tmp_path / 'scratch' / d
+
+
+def test_the_job_builds_gsplat_per_gpu_architecture_as_the_training_job_does(run_job, tmp_path):
+    # gsplat compiles its CUDA kernels on first use; an A100 build in a cache an H100 job shares would not load there
+    result, _, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    extensions_dir = (tmp_path / 'home/extensions_dir').read_text().strip()
+    assert extensions_dir == str(tmp_path / 'home/.cache/torch_extensions/sm_80')
 
 
 def test_the_job_asks_for_one_80_gb_card(run_job):
