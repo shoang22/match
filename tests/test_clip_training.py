@@ -288,6 +288,22 @@ def test_validation_on_a_clip_scores_its_frames_as_per_frame_matchs_validation_s
     torch.testing.assert_close(on_clip[f'validation_val/{k}'], on_frames[f'validation_val/{k}'], atol=1e-4, rtol=1e-4)
 
 
+@needs_cuda
+@torch.no_grad()
+def test_validation_logs_its_peak_gpu_memory_and_its_duration(tiny_frames, tmp_path, lpips_vgg):
+  # a validation pass on clips can need more GPU memory than a training step, and its duration sets how often a run
+  # can validate inside its step budget (#82); both are logged per validation set
+  temporal = build(temporal=True, clip_length=3, grad_checkpoint=True, **GEOMETRY_LOSSES).to('cuda')
+  ballast = torch.empty(64 * 2 ** 20, dtype=torch.uint8, device='cuda')  # 64 MiB held through the pass
+
+  logs = validation_runner(temporal, lpips_vgg.to('cuda')).evaluate_on_valset('val', [as_clip(tiny_frames)], tmp_path)
+
+  assert logs['validation_val/Resources/GPU/peak_allocated(GB)'] >= 64 / 1024
+  assert logs['validation_val/Resources/GPU/peak_reserved(GB)'] >= logs['validation_val/Resources/GPU/peak_allocated(GB)']
+  assert logs['validation_val/duration(s)'] > 0
+  del ballast
+
+
 TRAIN_CONFIG = 'configs/match/train_temporal_match.gin'
 SMOKE_CONFIG = 'configs/match/train_temporal_match_smoketest.gin'
 
