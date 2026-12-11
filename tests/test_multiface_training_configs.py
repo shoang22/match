@@ -283,3 +283,65 @@ def test_one_hopper_job_asks_for_more_host_memory_than_its_clip_length_was_measu
 
   assert mem.endswith('G')
   assert int(mem[:-1]) >= HOST_HEADROOM * HOST_PEAK_GIB[opt.clip_length]
+
+
+# The 2x2's attention-off cells on Multiface (#86): per-frame MATCH trained on the Hopper fine-tune's clips with only its
+# offset head training, trajectory smoothness loss off and on, so that every cell of the 2x2 has seen the same data.
+PER_FRAME_HOPPER_CONFIG = 'configs/match/train_match_clips_multiface_hopper.gin'
+PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG = 'configs/match/train_match_clips_multiface_temporal_loss_hopper.gin'
+AVA_PER_FRAME_CONFIG = 'configs/match/train_match_clips_temporal_loss.gin'
+
+
+def test_the_attention_off_cell_trains_only_per_frame_matchs_offset_head_at_its_lower_learning_rate():
+  temporal, opt, ava = (
+      parsed_options(HOPPER_CONFIG), parsed_options(PER_FRAME_HOPPER_CONFIG), parsed_options(AVA_PER_FRAME_CONFIG))
+
+  assert not opt.temporal  # no temporal attention
+  assert opt.train_offset_head_only  # spatial weights frozen but for the offset head; Sapiens is never trained
+  assert opt.fine_tune  # step 0 from the pretrained weights, not the pretrained run's optimizer and step
+  assert opt.optimizer == ava.optimizer  # Ava-256's per-frame-on-clips learning rate
+  assert opt.optimizer['lr'] < temporal.optimizer['lr']
+  assert opt.temporal_loss_weight == 0
+  assert opt.base_folder not in (temporal.base_folder, ava.base_folder)
+
+
+# what the 2x2's cells share: the data, clips and held-out subjects, both validation sets, the losses and the schedule
+SHARED_WITH_THE_TEMPORAL_CELLS = (
+    'clip_length', 'train_loader_params', 'val_loader_params', 'load_pretrained_model', 'load_pretrained_model_ckpt',
+    'grad_checkpoint', 'num_input_views', 'num_views', 'num_render_views', 'geom_only_steps', 'lpips_warmup_end',
+    'mesh_vert_weight', 'xyz_weight', 'l1_weight', 'ssim_weight', 'lpips_weight', 'noloss_masks', 'lr_scheduler',
+    'max_train_steps', 'save_freq', 'eval_freq', 'early_eval', 'early_eval_freq', 'max_val_steps', 'n_vissamples')
+
+
+def test_the_attention_off_cell_trains_on_the_temporal_cells_clips_data_and_schedule():
+  temporal, opt = parsed_options(HOPPER_CONFIG), parsed_options(PER_FRAME_HOPPER_CONFIG)
+  dataset = train_dataset(opt)
+
+  assert opt.clip_length == dataset['clip_length'] == 40 and dataset['clip_stride'] == 1
+  assert set(dataset['exclude_subjects']) == set(subset()['heldout_subjects'])
+  assert set(validation_sets(opt)) == {HELDOUT_VALIDATION, TRAINING_VALIDATION}
+  for k in SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(temporal, k), k
+
+
+# #82 chooses the step budget and the checkpoint and validation frequencies of the Multiface runs from H100 timings
+SET_BY_82 = {'Options.max_train_steps': 31_000, 'Options.save_freq': 1_500, 'Options.eval_freq': 3_000}
+
+
+@pytest.fixture
+def hopper_config_with_82s_choices(tmp_path, monkeypatch):
+  """A copy of the configs in which the temporal Hopper config sets SET_BY_82, parsed from there."""
+  import shutil
+  shutil.copytree('configs', tmp_path / 'configs')
+  (tmp_path / 'assets').symlink_to(Path('assets').resolve())
+  with open(tmp_path / HOPPER_CONFIG, 'a') as f:
+    f.write(''.join(f'\n{k} = {v}' for k, v in SET_BY_82.items()) + '\n')
+  monkeypatch.chdir(tmp_path)
+
+
+@pytest.mark.parametrize('config', [PER_FRAME_HOPPER_CONFIG], ids=['loss-off'])
+def test_a_step_budget_and_frequencies_set_on_the_temporal_hopper_config_apply_to_the_attention_off_cell(
+    hopper_config_with_82s_choices, config):
+  opt = parsed_options(config)
+
+  assert (opt.max_train_steps, opt.save_freq, opt.eval_freq) == tuple(SET_BY_82.values())
