@@ -35,7 +35,8 @@ from typing import Dict, List, Tuple
 import numpy as np
 from PIL import Image
 
-# Mean brightness (0..255) below which an image counts as all black (#79's rule)
+# Mean brightness (0..255) below which an image counts as all black (#79's rule; the `multiface` dataset uses the same
+# rule, BLANK_IMAGE_MAX_MEAN in match/data/multiface_dataset.py, kept separate so this script stays light to import)
 BLACK_MEAN = 1.0
 # Release images at most this large (bytes) are read and checked; larger ones are skipped as lit. All-black
 # 2048x1334 PNGs are 11.6 KB, lit ones 2.7 MB and up (#81)

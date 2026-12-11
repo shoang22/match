@@ -11,10 +11,12 @@ Seam: the dataset built through MATCH's registry on a synthetic capture (tests/s
 where TEMPEH writes them; only indexing is used. CPU-only.
 """
 import json
+from types import SimpleNamespace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 
 if not Path('assets').exists():
@@ -123,3 +125,34 @@ def test_a_clip_through_the_black_images_keeps_every_frame_and_its_cameras(captu
     assert [str(c) for c in clip['camera'][t].tolist()] == [str(c) for c in reference['camera'].tolist()]
     assert (clip['uv'][t, inputs[BLANK_INPUT]].numpy() == 0).all()
     assert clip['uv'][t - 1, inputs[BLANK_INPUT]].numpy().max() == 1
+
+
+# --- the sequence evaluation counts them (match/sequence_eval/frames.py, metrics.BlankViews) ---
+
+def evaluated_frames(capture):
+    """Every frame's batch (B=1) as the sequence evaluation loads it, with the extra camera as its held-out camera."""
+    from match.sequence_eval.frames import SequenceFrames, single_capture
+    sequence = SequenceFrames(single_capture(build_dataset(capture)), heldout_camera_ids=[BLANK_TARGET])
+    return list(torch.utils.data.DataLoader(sequence, batch_size=1, num_workers=0))
+
+
+def test_the_evaluation_scores_every_frame_and_lists_the_blank_inputs_and_heldout_views(capture):
+    from match.sequence_eval.metrics import BlankViews
+    collector = BlankViews()
+
+    for batch in evaluated_frames(capture):
+        collector.add_frame(SimpleNamespace(frame_id=batch['frame'][0], batch=batch))
+
+    assert collector.finish() == {'blank_views': {
+        'frames': 3, 'frames_with_blank_inputs': 1,
+        'inputs': {BLANK_FRAME: [BLANK_INPUT]}, 'heldout': {BLANK_FRAME: [BLANK_TARGET]}}}
+
+
+def test_a_dataset_that_does_not_flag_blank_views_gets_none_listed():
+    from match.sequence_eval.metrics import BlankViews
+    collector = BlankViews()
+
+    collector.add_frame(SimpleNamespace(frame_id='000010', batch={'camera': torch.arange(12)[None]}))
+
+    assert collector.finish() == {'blank_views': {'frames': 1, 'frames_with_blank_inputs': 0, 'inputs': {},
+                                                  'heldout': {}}}
