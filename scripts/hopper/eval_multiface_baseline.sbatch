@@ -8,9 +8,9 @@
 #   task 1  held-out 5372021, SEN_a_good_morrow_to_you_my_boy (138 frames)
 #   task 2  held-out 002645310, SEN_a_good_morrow_to_you_my_boy (98 frames)
 #   task 3  training subject 002914589, SEN_boy_youre_stirrin_early_a_sleepy_voice_said (136 frames)
-# Per-frame MATCH needs about 18 GB (nvidia-smi peak on the 4090), so a full A100 40GB is enough. Not a MIG slice:
+# Per-frame MATCH peaks at 12.7 GiB allocated (8870559 on the 4090), so a full A100 40GB is enough. Not a MIG slice:
 # MIG has no graphics contexts, which the EGL rendering of the coarse-mesh and orbit panels needs. On the 4090 one
-# sequence takes about 8 min.
+# sequence takes about 9 min (8870559: 3.7 min of frames, 4.2 min of RAFT on the CPU for the temporal metrics).
 #SBATCH --job-name=match-eval-baseline
 #SBATCH --partition=gpuq
 #SBATCH --qos=gpu
