@@ -254,3 +254,16 @@ def test_the_cost_job_runs_temporal_match_at_the_hopper_clip_length_on_8870559_i
 
 def test_the_cost_job_runs_on_one_80_gb_card():
     assert sbatch_option(COST, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
+
+
+def test_the_cost_job_writes_to_folders_no_earlier_submission_used(run_job):
+    # 4353590 and 4354391 (cancelled) were submitted with these; 4354391 may have started before it was cancelled
+    earlier = {f'experiments/match/eval_sequence/ticket79_temporal_init_clip40_{mode}_8870559'
+               for mode in ('block', 'sliding')}
+    out_dirs = set()
+    for task in (0, 1):
+        _, bindings, _ = cost_task(run_job, task)
+        (out_dir,) = [b for b in bindings if b.startswith('OUT_DIR = ')]
+        out_dirs.add(out_dir.removeprefix('OUT_DIR = ').strip("'"))
+
+    assert not out_dirs & earlier
