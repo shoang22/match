@@ -114,6 +114,58 @@ class ImageMetrics:
         return {'per_frame': self.per_frame, 'summary': summary, 'unscored_views': self.unscored}
 
 
+class ImageCoverage:
+    """How much of each held-out view's mask MATCH's Gaussians cover, and the image quality where they do (#80).
+
+    A mask pixel is covered where the render's opacity is at least COVERED_OPACITY. Uncovered mask pixels show the
+    white render background against whatever the real image has there (shoulders, hair beyond the head, studio
+    background inside the mask), so they cost nearly the full error whatever the Gaussians look like. Read the masked
+    image quality (ImageMetrics) of two checkpoints together with this split: a change in `uncovered` is a change in
+    what the Gaussians reach, a change in `psnr_covered` one in how they render what they reach.
+
+    JSON section 'coverage':
+      'covered_opacity': the threshold
+      'per_frame': {frame_id: {camera_id: {'uncovered', 'uncovered_error_share', 'psnr_covered'}}}
+        uncovered: fraction of the mask's pixels that are not covered
+        uncovered_error_share: their share of the masked squared error (0 if there is no error)
+        psnr_covered: masked PSNR over the covered mask pixels (nan if none)
+      'summary': {camera_id: {score: {'mean', 'worst_frames'}}}
+    """
+    COVERED_OPACITY = 0.5
+    HIGHER_IS_BETTER = {'uncovered': False, 'uncovered_error_share': False, 'psnr_covered': True}
+
+    def __init__(self):
+        self.per_frame = {}
+
+    def _scores(self, view):
+        if view.alpha is None:
+            raise ValueError(f'Held-out view of camera {view.camera_id} has no rendered opacity (HeldOutView.alpha)')
+        mask = view.mask.float().reshape(view.alpha.shape) > 0.5
+        covered = view.alpha >= self.COVERED_OPACITY
+        squared_error = ((view.pred.float() - view.real.float()) ** 2).mean(dim=0, keepdim=True)
+        uncovered = mask & ~covered
+        total_error = squared_error[mask].sum().item()
+        scores = {
+            'uncovered': uncovered.sum().item() / mask.sum().item(),
+            'uncovered_error_share': squared_error[uncovered].sum().item() / total_error if total_error else 0.0,
+        }
+        covered_error = squared_error[mask & covered]
+        mse = covered_error.mean().item() if covered_error.numel() else math.nan
+        scores['psnr_covered'] = math.inf if mse == 0 else -10.0 * math.log10(mse) if math.isfinite(mse) else math.nan
+        return scores
+
+    def add_frame(self, ctx):
+        self.per_frame[ctx.frame_id] = {camera: self._scores(view) for camera, view in ctx.heldout.items()}
+
+    def finish(self):
+        cameras = list(next(iter(self.per_frame.values())).keys()) if self.per_frame else []
+        summary = {camera: {name: summarize({f: s[camera][name] for f, s in self.per_frame.items()}, higher)
+                            for name, higher in self.HIGHER_IS_BETTER.items()}
+                   for camera in cameras}
+        return {'coverage': {'covered_opacity': self.COVERED_OPACITY, 'per_frame': self.per_frame,
+                             'summary': summary}}
+
+
 class TemporalMetrics:
     """Frame-to-frame change at the fixed novel viewpoint, for the MATCH prediction and the real footage.
 

@@ -50,6 +50,7 @@ class HeldOutView:
     mask: torch.Tensor  # (1,H,W) foreground mask in [0,1]
     C2W: torch.Tensor  # (4,4)
     fxfycxcy: torch.Tensor  # (4,) normalised by the crop's W,H
+    alpha: torch.Tensor = None  # (1,H,W) the render's opacity in [0,1], where the run renders it (held-out cameras)
 
     def real_on_background(self, bg=1.0):
         """The real image with the background outside the mask painted bg (white by default, like the renders)."""
@@ -102,12 +103,20 @@ class FrameContext:
         return out['image'][0].float().clamp(0, 1)
 
 
-def render_views(runner, gaussians, C2W, fxfycxcy, real, mask, camera_ids):
-    """Renders the Gaussians from each camera (V,4,4), (V,4) at the real images' size: one HeldOutView per camera."""
+def render_views(runner, gaussians, C2W, fxfycxcy, real, mask, camera_ids, opacity=False):
+    """Renders the Gaussians from each camera (V,4,4), (V,4) at the real images' size: one HeldOutView per camera.
+
+    opacity: also set each view's `alpha`, from a second render on black: a pixel's colour on white minus its colour
+    on black is its transparency."""
     H, W = real.shape[-2:]
-    pred = runner.render_gaussians(gaussians, C2W[None], fxfycxcy[None], height=H, width=W,
-                                   bg_color=(1.0, 1.0, 1.0))['image'][0].float().clamp(0, 1)
-    return {camera: HeldOutView(camera, pred[v], real[v], mask[v], C2W[v], fxfycxcy[v])
+
+    def render(bg):
+        return runner.render_gaussians(gaussians, C2W[None], fxfycxcy[None], height=H, width=W,
+                                       bg_color=bg)['image'][0].float().clamp(0, 1)
+    pred = render((1.0, 1.0, 1.0))
+    alpha = (1 - (pred - render((0.0, 0.0, 0.0))).mean(dim=1, keepdim=True)).clamp(0, 1) if opacity else None
+    return {camera: HeldOutView(camera, pred[v], real[v], mask[v], C2W[v], fxfycxcy[v],
+                                alpha=None if alpha is None else alpha[v])
             for v, camera in enumerate(camera_ids)}
 
 
@@ -118,7 +127,7 @@ def build_frame_context(runner, batch, gaussians, plan: SequencePlan, frame_inde
     if plan.heldout_camera_ids:
         heldout = render_views(runner, gaussians, batch['extra_C2W'][0], batch['extra_fxfycxcy'][0],
                                 batch['extra_image'][0].float(), batch['extra_mask'][0].float(),
-                                plan.heldout_camera_ids)
+                                plan.heldout_camera_ids, opacity=True)
     if plan.fixed_view_is_input:
         v = [str(c) for c in batch['camera'][0].tolist()].index(plan.fixed_view_camera)
         views = slice(v, v + 1)

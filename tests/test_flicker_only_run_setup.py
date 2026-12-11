@@ -64,9 +64,10 @@ def test_the_geometric_jitter_averages_over_the_texel_region_it_is_given():
     assert jitter.region is region
 
 
-def test_a_run_with_heldout_cameras_also_scores_image_quality():
+def test_a_run_with_heldout_cameras_also_scores_image_quality_and_its_coverage():
     kinds = [type(c) for c in eval_sequence.build_metric_collectors(HELDOUT)]
-    assert kinds == [seq_metrics.ImageMetrics, seq_metrics.TemporalMetrics, seq_metrics.GeometricJitter]
+    assert kinds == [seq_metrics.ImageMetrics, seq_metrics.ImageCoverage, seq_metrics.TemporalMetrics,
+                     seq_metrics.GeometricJitter]
 
 
 def test_a_run_without_heldout_cameras_needs_a_fixed_view_input_camera(tmp_path):
