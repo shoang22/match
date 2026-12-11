@@ -79,17 +79,27 @@ def summarize(values_by_frame, higher_is_better, n_worst=N_WORST_FRAMES):
 class ImageMetrics:
     """Masked PSNR, SSIM and LPIPS of the prediction against the real image, per frame and held-out camera.
 
+    A view whose mask has no foreground (e.g. a blank frame of the Multiface release, whose dark pixels the dataset
+    takes out of the mask) can't be scored: its scores are nan, which the summary leaves out, and it is listed.
+
     JSON sections:
       'per_frame': {frame_id: {camera_id: {'psnr', 'ssim', 'lpips'}}}
       'summary': {camera_id: {metric: {'mean', 'worst_frames'}}}
+      'unscored_views': [{'frame', 'camera', 'reason'}]
     """
 
     def __init__(self):
         self.per_frame = {}
+        self.unscored = []
 
     def add_frame(self, ctx):
         scores = {}
         for camera, view in ctx.heldout.items():
+            if not (view.mask > 0.5).any():
+                self.unscored.append({'frame': ctx.frame_id, 'camera': camera,
+                                      'reason': 'the mask has no foreground pixels'})
+                scores[camera] = {name: math.nan for name in IMAGE_METRICS}
+                continue
             scores[camera] = {name: m.fn(view.pred, view.real, view.mask) for name, m in IMAGE_METRICS.items()}
         self.per_frame[ctx.frame_id] = scores
 
@@ -101,7 +111,7 @@ class ImageMetrics:
                 name: summarize({f: s[camera][name] for f, s in self.per_frame.items()}, m.higher_is_better)
                 for name, m in IMAGE_METRICS.items()
             }
-        return {'per_frame': self.per_frame, 'summary': summary}
+        return {'per_frame': self.per_frame, 'summary': summary, 'unscored_views': self.unscored}
 
 
 class TemporalMetrics:

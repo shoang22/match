@@ -58,6 +58,14 @@ def test_a_row_has_the_sequence_flicker_jitter_correspondence_error_and_cost():
     assert row['peak GPU GiB'] == 15.25
 
 
+def test_a_row_counts_the_heldout_views_that_could_not_be_scored():
+    unscored = [{'frame': '000009', 'camera': '400016', 'reason': 'the mask has no foreground pixels'}]
+
+    assert run_row(metrics(unscored_views=unscored))['unscored views'] == 1
+    assert run_row(metrics(unscored_views=[]))['unscored views'] == 0
+    assert run_row(metrics())['unscored views'] is None  # older code
+
+
 def test_a_run_without_registered_meshes_or_resources_leaves_those_cells_empty():
     row = run_row(metrics(correspondence_error='not computed: no registered meshes on disk', resources=None))
 
