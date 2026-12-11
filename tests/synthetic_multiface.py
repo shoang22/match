@@ -154,7 +154,7 @@ def segmentation_image(camera, pose):
 
 def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=None, missing_images=(),
                   missing_masks=(), sequences_not_downloaded=(), color=IMAGE_COLOR, focal_scale=None,
-                  segmentation_dir=None, missing_meshes=(), frame_step=3):
+                  segmentation_dir=None, missing_meshes=(), frame_step=3, black_images=()):
     """Writes one subject's capture.
 
     Args:
@@ -165,6 +165,8 @@ def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=
         sequences_not_downloaded: sequence name -> number of frames, listed in frame_list.txt but without
             images, meshes or masks, as the release's frame list lists every sequence of a subject.
         color: RGB value of every image.
+        black_images: (frame id, camera id) pairs whose image is all black (0 in every channel), as some images of
+            the release are (#81); their masks are written as for any other view.
         focal_scale: camera id -> factor on its focal length, see `make_rig`.
         segmentation_dir: if given, Sapiens-style part segmentations (`segmentation_image`) are written there, in
             the masks' layout.
@@ -204,7 +206,8 @@ def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=
                 if (frame_id, camera_id) not in missing_images:
                     image_dir = capture_dir / 'images' / sequence / camera_id
                     image_dir.mkdir(parents=True, exist_ok=True)
-                    Image.fromarray(image).save(image_dir / f'{frame_id}.png')
+                    black = (frame_id, camera_id) in black_images
+                    Image.fromarray(np.zeros_like(image) if black else image).save(image_dir / f'{frame_id}.png')
                 if (frame_id, camera_id) not in missing_masks:
                     camera_mask_dir = mask_root / sequence / camera_id
                     camera_mask_dir.mkdir(parents=True, exist_ok=True)

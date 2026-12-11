@@ -78,6 +78,14 @@ def test_a_row_counts_the_heldout_views_that_could_not_be_scored():
     assert run_row(metrics())['unscored views'] is None  # older code
 
 
+def test_a_row_counts_the_frames_with_a_blank_input_view():
+    blank = {'frames': 3, 'frames_with_blank_inputs': 2, 'inputs': {'000006': ['400293'], '000009': ['400293']},
+             'heldout': {}}
+
+    assert run_row(metrics(blank_views=blank))['frames with blank inputs'] == 2
+    assert run_row(metrics())['frames with blank inputs'] is None  # older code
+
+
 def test_a_run_without_registered_meshes_or_resources_leaves_those_cells_empty():
     row = run_row(metrics(correspondence_error='not computed: no registered meshes on disk', resources=None))
 

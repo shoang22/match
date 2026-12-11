@@ -44,11 +44,13 @@ def test_a_flicker_only_run_scores_flicker_and_jitter_but_not_image_quality():
     assert seq_metrics.ImageMetrics not in [type(c) for c in collectors]
     assert seq_metrics.TemporalMetrics in [type(c) for c in collectors]
     assert seq_metrics.GeometricJitter in [type(c) for c in collectors]
+    assert seq_metrics.BlankViews in [type(c) for c in collectors]
 
 
 def test_a_flicker_only_run_says_in_its_metrics_that_no_image_quality_scores_were_computed():
     (note,) = [c for c in eval_sequence.build_metric_collectors(FLICKER_ONLY)
-               if not isinstance(c, (seq_metrics.TemporalMetrics, seq_metrics.GeometricJitter))]
+               if not isinstance(c, (seq_metrics.TemporalMetrics, seq_metrics.GeometricJitter,
+                                     seq_metrics.BlankViews))]
     note.add_frame(None)
 
     sections = note.finish()
@@ -67,7 +69,7 @@ def test_the_geometric_jitter_averages_over_the_texel_region_it_is_given():
 def test_a_run_with_heldout_cameras_also_scores_image_quality_and_its_coverage():
     kinds = [type(c) for c in eval_sequence.build_metric_collectors(HELDOUT)]
     assert kinds == [seq_metrics.ImageMetrics, seq_metrics.ImageCoverage, seq_metrics.TemporalMetrics,
-                     seq_metrics.GeometricJitter]
+                     seq_metrics.GeometricJitter, seq_metrics.BlankViews]
 
 
 def test_a_run_without_heldout_cameras_needs_a_fixed_view_input_camera(tmp_path):

@@ -80,8 +80,8 @@ NO_FOREGROUND = 'the mask has no foreground pixels'
 
 
 def has_foreground(view) -> bool:
-    """False for a held-out view whose mask is empty, e.g. a blank frame of the Multiface release, whose dark pixels
-    the dataset takes out of the mask (#76): the image scores can't be computed there."""
+    """False for a held-out view whose mask is empty, e.g. a blank frame of the Multiface release, whose mask the
+    dataset empties (#89): the image scores can't be computed there."""
     return bool((view.mask > 0.5).any())
 
 
@@ -120,6 +120,42 @@ class ImageMetrics:
                 for name, m in IMAGE_METRICS.items()
             }
         return {'per_frame': self.per_frame, 'summary': summary, 'unscored_views': self.unscored}
+
+
+class BlankViews:
+    """The views whose image is blank, a view that saw nothing (the Multiface release's all-black images, #89).
+
+    The dataset zeroes a blank input's UV map, so MATCH takes the texels' colours from the other inputs; a blank
+    held-out view has an empty mask, so ImageMetrics and ImageCoverage list it as unscored. Every frame is evaluated:
+    this section says which frames had fewer real inputs. It reads the batch's 'blank' and 'extra_blank' flags
+    (frames.SequenceFrames); a batch without them has no blank views.
+
+    JSON section 'blank_views':
+      'frames': frames evaluated; 'frames_with_blank_inputs': how many of them had a blank input view
+      'inputs': {frame_id: [camera_id]} blank input views; 'heldout': {frame_id: [camera_id]} blank held-out views
+    """
+
+    def __init__(self):
+        self.frames = 0
+        self.inputs, self.heldout = {}, {}
+
+    @staticmethod
+    def _blank_cameras(batch, prefix):
+        if prefix + 'blank' not in batch:
+            return []
+        cameras = [str(c) for c in batch[prefix + 'camera'][0].tolist()]
+        return [c for c, blank in zip(cameras, batch[prefix + 'blank'][0].tolist()) if blank]
+
+    def add_frame(self, ctx):
+        self.frames += 1
+        for listed, prefix in [(self.inputs, ''), (self.heldout, 'extra_')]:
+            blank = self._blank_cameras(ctx.batch, prefix)
+            if blank:
+                listed[ctx.frame_id] = blank
+
+    def finish(self):
+        return {'blank_views': {'frames': self.frames, 'frames_with_blank_inputs': len(self.inputs),
+                                'inputs': self.inputs, 'heldout': self.heldout}}
 
 
 class ImageCoverage:
