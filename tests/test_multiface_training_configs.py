@@ -194,12 +194,15 @@ HOPPER_JOB = 'scripts/hopper/train_temporal_match_multiface.sbatch'
 # of a training step and of the validation pass on one clip, as torch.cuda.max_memory_allocated reports them.
 A100_80GB_PEAK_GIB = {
     8: (21.18, 17.62), 12: (26.97, 20.65), 16: (32.76, 26.65), 18: (35.66, 29.66), 20: (38.55, 32.66),
-    24: (44.34, 38.67),
+    24: (44.34, 38.67), 32: (56.01, 50.69), 36: (62.29, 56.69), 40: (68.56, 62.70),
 }
-# Not in the table, because their validation peak was not measured: 32 trained at 56.01 GiB and 40 at 68.47 GiB, but the
-# jobs' 96 GB of host RAM ran out (DataLoader workers) before or during validation; 48 ran out of GPU memory.
+# 48 ran out of GPU memory at its first step; 44 was not measured (about 74.4 GiB by the trend, inside the headroom).
 A100_80GB_GIB = 79.2
-HEADROOM_GIB = 8  # fragmentation, the allocator's reserve and longer clips' variation stay below this
+HEADROOM_GIB = 0.1 * 80e9 / 2 ** 30  # 10% of the card's 80 GB: fragmentation, the allocator's reserve, variation
+# The same runs' host memory (sacct MaxRSS of the job, 8 training and 2 validation DataLoader workers), GiB. Clips of 32
+# were killed in a 96G job; these ran in 240G.
+HOST_PEAK_GIB = {32: 127.1, 36: 124.7, 40: 147.1}
+HOST_HEADROOM = 1.25  # the full data's longer sequences and index, and MaxRSS sampling between polls
 
 
 def test_the_hopper_fine_tune_uses_the_longest_measured_clip_that_fits_one_a100_80gb_with_headroom():
@@ -242,3 +245,12 @@ def test_one_hopper_job_trains_the_hopper_fine_tune_on_the_card_its_clip_length_
 
   assert '#SBATCH --gres=gpu:A100.80gb:1' in job.splitlines()
   assert HOPPER_CONFIG in job
+
+
+def test_one_hopper_job_asks_for_more_host_memory_than_its_clip_length_was_measured_to_use():
+  opt = parsed_options(HOPPER_CONFIG)
+  [mem] = [line.split('=')[1].split()[0] for line in Path(HOPPER_JOB).read_text().splitlines()
+           if line.startswith('#SBATCH --mem=')]
+
+  assert mem.endswith('G')
+  assert int(mem[:-1]) >= HOST_HEADROOM * HOST_PEAK_GIB[opt.clip_length]

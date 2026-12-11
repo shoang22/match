@@ -7,23 +7,23 @@
 #
 # Clip length, measured with short runs of the smoke config on one A100-SXM4-80GB (79.2 GiB for tensors), peak allocated
 # memory of a training step and of the validation pass on one clip:
-#   clip length   training step                 validation, 1 clip
+#   clip length   training step                   validation, 1 clip   host RAM (job MaxRSS)
 #             8   21.2 GiB, 14 s (step 1: 52 s)   17.6 GiB, 53 s
 #            12   27.0 GiB, 21 s                  20.7 GiB, 72 s
 #            16   32.8 GiB, 28 s                  26.7 GiB, 96 s
 #            18   35.7 GiB, 32 s                  29.7 GiB, 108 s
 #            20   38.6 GiB, 36 s                  32.7 GiB, 125 s
-#            24   44.3 GiB, 42 s                  38.7 GiB, 151 s
-#            32   56.0 GiB, 58 s                  not measured: the job ran out of its 96 GB host RAM
-#            40   68.5 GiB, 73 s                  not measured: host RAM, after 3 steps
+#            24   44.3 GiB, 42 s                  38.7 GiB, 151 s      under 96 GiB
+#            32   56.0 GiB, 57 s                  50.7 GiB, 214 s      127 GiB
+#            36   62.3 GiB, 64 s                  56.7 GiB, 236 s      125 GiB
+#            40   68.6 GiB, 71 s                  62.7 GiB, 270 s      147 GiB
 #            48   out of GPU memory at the first step
-# About 9.6 GiB plus 1.45 GiB and 1.8 s per frame. 24 is the longest length with training and validation both measured;
-# it leaves 35 GiB free. 32 and 40 fit the GPU (40 with 10.7 GiB to spare) but need a remeasurement with more host RAM
-# (DataLoader workers hold whole clips) before the clip length can go up. Validation (max_val_steps = 10 clips) takes
-# about 25 min per pass at 24.
+# About 9.6 GiB plus 1.45 GiB and 1.8 s per frame. 40 is the longest length that leaves 10% of the card's 80 GB free
+# (10.6 GiB); 44 would leave about 4.8 GiB. Host RAM: the 8 training DataLoader workers hold whole clips, so the job asks
+# for 200G (a job with 96G was killed at 32). Validation (max_val_steps = 10 clips) takes about 45 min per pass at 40.
 # More GPUs add clips per step (BATCH_SIZE is clips per GPU), not frames per clip. Sequence inference windows must match
 # the training clip length (#65), so each window costs as much as a clip here.
 
 include 'configs/match/train_temporal_match_multiface.gin'
 NAME = 'temporal_match_multiface_hopper'
-CLIP_LENGTH = 24
+CLIP_LENGTH = 40

@@ -370,7 +370,7 @@ Results go to `experiments/match/temporal_match_multiface_smoketest`. Delete tha
 On the RTX 4090 under WSL2, a step on a clip of 4 frames x 12 views takes ~8.5 s (the first ~25 s) and peaks at 14.7 GiB allocated (16.3 GiB reserved), with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. The validation pass on one clip of 4 takes ~30 s, since it computes the clip's losses one frame at a time. The whole smoke test takes about 3 minutes, most of it loading the model.
 
 ### Fine-tune on Hopper
-The fine-tune runs on GMU's Hopper cluster with one job submission (#73). `configs/match/train_temporal_match_multiface_hopper.gin` is the [temporal fine-tune](#temporal-fine-tune) with clips of 24 frames (0.8 s at 30 fps), the longest whose training and validation were both measured to fit one A100 80GB. `configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin` is the same with the trajectory loss on. `scripts/hopper/train_temporal_match_multiface.sbatch` trains either one on one A100 80GB, from the repo root:
+The fine-tune runs on GMU's Hopper cluster with one job submission (#73). `configs/match/train_temporal_match_multiface_hopper.gin` is the [temporal fine-tune](#temporal-fine-tune) with clips of 40 frames (1.33 s at 30 fps), the longest whose training and validation leave 10% of one A100 80GB free. `configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin` is the same with the trajectory loss on. `scripts/hopper/train_temporal_match_multiface.sbatch` trains either one on one A100 80GB, from the repo root:
 ```bash
 sbatch scripts/hopper/train_temporal_match_multiface.sbatch            # trajectory loss off
 sbatch scripts/hopper/train_temporal_match_multiface.sbatch configs/match/train_temporal_match_multiface_temporal_loss_hopper.gin
@@ -380,19 +380,20 @@ Arguments after the config go to `scripts/match/train_match.py`, e.g. `--gin_bin
 
 **Measured clip length.** `gpuq` has A100 80GB cards (`A100.80gb`, 4 per node on 10 nodes) and A100 40GB cards (`A100.40gb`, 8 per node on 2 nodes). Short runs of the smoke config on one A100 80GB (6 steps and one validation clip each) measured the peak allocated memory that training logs (`Resources/GPU/peak_allocated(GB)`):
 
-| clip length | training step | validation, 1 clip |
-|---|---|---|
-| 8 | 21.2 GiB, 14 s | 17.6 GiB, 53 s |
-| 12 | 27.0 GiB, 21 s | 20.7 GiB, 72 s |
-| 16 | 32.8 GiB, 28 s | 26.7 GiB, 96 s |
-| 18 | 35.7 GiB, 32 s | 29.7 GiB, 108 s |
-| 20 | 38.6 GiB, 36 s | 32.7 GiB, 125 s |
-| 24 | 44.3 GiB, 42 s | 38.7 GiB, 151 s |
-| 32 | 56.0 GiB, 58 s | not measured (host RAM) |
-| 40 | 68.5 GiB, 73 s | not measured (host RAM) |
-| 48 | out of GPU memory | |
+| clip length | training step | validation, 1 clip | host RAM (job MaxRSS) |
+|---|---|---|---|
+| 8 | 21.2 GiB, 14 s | 17.6 GiB, 53 s | |
+| 12 | 27.0 GiB, 21 s | 20.7 GiB, 72 s | |
+| 16 | 32.8 GiB, 28 s | 26.7 GiB, 96 s | |
+| 18 | 35.7 GiB, 32 s | 29.7 GiB, 108 s | |
+| 20 | 38.6 GiB, 36 s | 32.7 GiB, 125 s | |
+| 24 | 44.3 GiB, 42 s | 38.7 GiB, 151 s | under 96 GiB |
+| 32 | 56.0 GiB, 57 s | 50.7 GiB, 214 s | 127 GiB |
+| 36 | 62.3 GiB, 64 s | 56.7 GiB, 236 s | 125 GiB |
+| 40 | 68.6 GiB, 71 s | 62.7 GiB, 270 s | 147 GiB |
+| 48 | out of GPU memory | | |
 
-Memory grows by about 1.45 GiB per frame on top of 9.6 GiB, far less than the 4.2 GiB per frame estimated from the 4090. Clips of 32 and 40 fit the GPU (40 with 10.7 GiB to spare), but those jobs ran out of their 96 GB of host RAM, because the 8 DataLoader workers each hold whole clips, so their validation peak is unmeasured. 24 is the longest length with both peaks measured, and it leaves 35 GiB free. To go longer, remeasure 32-40 with more `--mem` and add the rows to the table in `tests/test_multiface_training_configs.py`, which accepts only measured lengths. Longer clips cost proportionally more: a step takes about 1.8 s per frame, a validation pass of 10 clips takes about 25 minutes at 24 frames, and each sequence-inference window must match the training clip length (#65). More GPUs add clips per step (`BATCH_SIZE` is clips per GPU), not frames per clip.
+Memory grows by about 1.45 GiB per frame on top of 9.6 GiB, far less than the 4.2 GiB per frame estimated from the 4090. 40 frames leave 10.6 GiB of the card's 79.2 GiB free, more than 10% of its 80 GB; 44 would leave about 4.8 GiB. The 8 training DataLoader workers hold whole clips, so host memory matters too: a job with 96G was killed at 32 frames, and the job script asks for 200G (the nodes have 488 GiB for 4 cards). `tests/test_multiface_training_configs.py` holds these measurements and accepts only a measured clip length with that headroom and a `--mem` above its measured host peak. Longer clips cost proportionally more: a step takes about 1.8 s per frame, a validation pass of 10 clips takes about 45 minutes at 40 frames, and each sequence-inference window must match the training clip length (#65). More GPUs add clips per step (`BATCH_SIZE` is clips per GPU), not frames per clip.
 
 **Environment.** The job activates the conda env `match` from `~/miniforge`. The env is the local `match` env packed with [conda-pack](https://conda.github.io/conda-pack/): its CUDA extensions (gsplat, dqtorch) are built for sm_80 and sm_90, so they run on the A100. On the first run, gsplat still compiles its CUDA extension (about 3 minutes) into `~/.cache/torch_extensions`; later runs reuse it. Unpack it with `mkdir -p ~/miniforge/envs/match && tar -xzf match-env.tar.gz -C ~/miniforge/envs/match && ~/miniforge/envs/match/bin/python ~/miniforge/envs/match/bin/conda-unpack` (about 40 minutes on `$HOME`). Training renders nothing through X, so it runs without its virtual X display where Xvfb is missing (Hopper's login nodes) or cannot start (a second job on the same GPU node asking for display `:99`). LPIPS loads torchvision's VGG16 weights from `~/.cache/torch/hub/checkpoints`. They were downloaded there on the login node, though the GPU nodes reached the internet in 2026-12.
 

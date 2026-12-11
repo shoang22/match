@@ -19,7 +19,7 @@
 #SBATCH --qos=gpu
 #SBATCH --gres=gpu:A100.80gb:1
 #SBATCH --cpus-per-task=12
-#SBATCH --mem=128G                # DataLoader workers hold whole clips: clips of 24 ran in 96G, 32 did not
+#SBATCH --mem=200G                # DataLoader workers hold whole clips: clips of 40 peaked at 147 GiB of host RAM
 #SBATCH --time=5-00:00:00
 
 source "$HOME/miniforge/bin/activate" && conda activate match
