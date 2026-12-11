@@ -10,10 +10,12 @@
 # experiments/match/eval_sequence/ticket79_temporal_init_clip40_{block,sliding}_8870559 on $SCRATCH/match.
 # A window of 40 needs about 63 GiB (#73's validation clip), so one 80 GB card. expandable_segments as in training at
 # clip length 40, so that fragmentation of the large window activations doesn't run the card out of memory.
+# On contrib-H100 (preemptible; a requeued eval just reruns): on 2026-12-10 `sbatch --test-only` put an A100.80gb job
+# on 2026-12-29 and an H100 one on 2026-12-15.
 #SBATCH --job-name=match-eval-cost
-#SBATCH --partition=gpuq
+#SBATCH --partition=contrib-H100
 #SBATCH --qos=gpu
-#SBATCH --gres=gpu:A100.80gb:1
+#SBATCH --gres=gpu:H100.80gb:1
 #SBATCH --cpus-per-task=16        # RAFT for the temporal metrics runs on the CPU
 #SBATCH --mem=96G
 #SBATCH --time=06:00:00
