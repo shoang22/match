@@ -31,8 +31,8 @@ def run_job(tmp_path):
   executable(home / 'env/bin/nvidia-smi', '#!/bin/sh\necho "NVIDIA A100-SXM4-80GB"\n')
   checkout.mkdir()
 
-  def run(*args):
-    env = {'HOME': str(home), 'HOPPER_OUT': str(tmp_path / 'scratch'), 'PATH': '/usr/bin:/bin'}
+  def run(*args, **extra_env):
+    env = {'HOME': str(home), 'HOPPER_OUT': str(tmp_path / 'scratch'), 'PATH': '/usr/bin:/bin', **extra_env}
     result = subprocess.run(['bash', str(JOB), *args], cwd=checkout, env=env, capture_output=True, text=True)
     args_file = home / 'torchrun_args'
     return result, args_file.read_text().splitlines() if args_file.exists() else None
@@ -67,3 +67,13 @@ def test_the_job_stops_when_the_env_does_not_activate(run_job, tmp_path):
 
   assert result.returncode != 0
   assert torchrun_args is None
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='needs bash')
+def test_the_job_records_the_commit_hop_submitted_where_git_is_missing(run_job):
+  # Hopper's GPU nodes have no git; `hop submit` passes the commit it checked out as HOPPER_SHA.
+  result, _ = run_job(HOPPER_SHA='d4071a1b3961')
+
+  assert result.returncode == 0, result.stderr
+  assert 'commit d4071a1b3961 on ' in result.stdout
+  assert 'git' not in result.stderr

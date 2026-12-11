@@ -31,7 +31,8 @@ for d in data assets experiments; do
   mkdir -p "$root/$d"
   [ -e "$d" ] || ln -s "$root/$d" "$d"
 done
-echo "commit $(git rev-parse HEAD) on $(hostname), data in $root"
+# GPU nodes have no git: `hop submit` passes the commit it checked out as HOPPER_SHA.
+echo "commit ${HOPPER_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)} on $(hostname), data in $root"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 
 config=${1:-configs/match/train_temporal_match_multiface_hopper.gin}
