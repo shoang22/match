@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from match.data.base_dataset import CameraAsset
 from match.utils import data_util
 
 
@@ -91,7 +92,7 @@ def check_heldout_cameras(capture, heldout_camera_ids, frames):
     problems = []
     for camera in heldout_camera_ids:
         for asset, location, missing in capture.missing_camera_files(str(camera), list(frames)):
-            if asset == 'calibration':
+            if asset is CameraAsset.CALIBRATION:
                 problems.append(f'camera {camera}: calibration missing (no entry in {location})')
             else:
                 problems.append(f'camera {camera}: {asset} missing for frames {missing} in {location}')

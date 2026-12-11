@@ -372,13 +372,16 @@ class AvaSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         """What the capture lacks of a camera for `frames`: its calibration entry, and its image and foreground mask
         per frame (members of the camera's zips). Empty if the camera is complete."""
         camera_id = str(camera_id)
+        CameraAsset = base_dataset.CameraAsset
         missing = []
         with open(self.krt_file_path) as f:
             if camera_id not in {str(c['cameraId']) for c in json.load(f)['KRT']}:
-                missing.append(base_dataset.MissingCameraFiles('calibration', str(self.krt_file_path), list(frames)))
+                missing.append(base_dataset.MissingCameraFiles(CameraAsset.CALIBRATION, str(self.krt_file_path),
+                                                               list(frames)))
         for asset, zip_path, member in [
-                ('image', self.camera_zip_path(camera_id), lambda frame: f'cam{camera_id}/{int(frame):06d}.avif'),
-                ('mask', self.dir / 'foreground_masks' / f'cam{camera_id}.zip', lambda frame: f'{int(frame):06d}.avif')]:
+                (CameraAsset.IMAGE, self.camera_zip_path(camera_id), lambda frame: f'cam{camera_id}/{int(frame):06d}.avif'),
+                (CameraAsset.MASK, self.dir / 'foreground_masks' / f'cam{camera_id}.zip',
+                 lambda frame: f'{int(frame):06d}.avif')]:
             try:
                 with ZipFile(zip_path) as z:
                     members, location = set(z.namelist()), str(zip_path)

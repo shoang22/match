@@ -48,6 +48,7 @@ import numpy as np
 from PIL import Image
 
 from match.data import ava256_dataset, base_dataset
+from match.data.ava_framing import ava_zoom, zoom_matrix
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +59,6 @@ NUM_TRACKED_VERTS = 7306
 # 50 sentence sequences have 29.8-30.0 frames per second of their audio track, and SEN_a_good_morrow_to_you_my_boy
 # has 123 frames in 4.100 s.
 CAMERA_FPS = 30
-# Ava-256's cameras: f = 1937 to 1954 px in MATCH's 786-row Ava images
-AVA_FOCAL_PER_IMAGE_HEIGHT = 1950 / 786
 # The Sapiens class that labels the zoom's padding and the studio background inside the masks in `sg_parts`: one of
 # the classes the training configs list in `noloss_masks` (the pretrained uv_res_1024 config, train_match.gin), so
 # the image losses ignore those pixels
@@ -163,8 +162,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         self._zoom_to_ava_focal_length()
 
     def _load_frame_list(self):
-        downloaded = {p.name for p in (self.dir / 'images').iterdir() if p.is_dir()} \
-            if (self.dir / 'images').is_dir() else set()
+        downloaded = {p.name for p in self.image_dir.iterdir() if p.is_dir()} if self.image_dir.is_dir() else set()
         rows = []
         self.sequence_frame_ids = defaultdict(list)  # every listed frame of each downloaded sequence, before filters
         with open(self.dir / 'frame_list.txt', 'r') as f:
@@ -176,7 +174,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
                         self.sequence_frame_ids[sequence].append(frame_id)
         if self.segment is not None:
             if self.segment not in self.sequence_frame_ids:
-                raise ValueError(f"Segment '{self.segment}' has no images under {self.dir / 'images'}; downloaded "
+                raise ValueError(f"Segment '{self.segment}' has no images under {self.image_dir}; downloaded "
                                  f'sequences: {sorted(self.sequence_frame_ids)}')
             rows = [r for r in rows if r[0] == self.segment]
         rows = rows[::self.frame_stride]
@@ -202,27 +200,37 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
             if not np.allclose(dist, 0):
                 raise ValueError(f'{self.dir}/KRT: camera {camera_id} has non-zero distortion {dist.tolist()}; '
                                  f'Multiface images are expected to be undistorted.')
-            if any((self.dir / 'images' / s / camera_id).is_dir() for s in sequences):
+            if any((self.image_dir / s / camera_id).is_dir() for s in sequences):
                 cameras[camera_id] = dict(intrin=K, extrin=extrin, dist=np.zeros(5))
         return cameras
 
     def _flag_missing_files(self):
         """Marks frame/camera pairs without an image or a mask invalid, so the base class skips them."""
+        for camera_id in self.krt_dict:
+            for asset, camera_dir, missing in self._missing_views(camera_id, self.frame_ids):
+                for frame_id in missing:
+                    self.invalid_frame_cameras[frame_id].append(camera_id)
+                logger.warning(f'{self.dir}: camera {camera_id} has a missing {asset} in {len(missing)} frame(s) '
+                               f'under {camera_dir} (frame(s) {", ".join(missing[:5])}'
+                               f'{", ..." if len(missing) > 5 else ""}); these frame/camera pairs are skipped.')
+
+    def _missing_views(self, camera_id: str, frames: List[str]) -> List[base_dataset.MissingCameraFiles]:
+        """The camera's images and masks that are not on disk for `frames`, per sequence, from one listing of each
+        of the camera's folders."""
         frames_by_sequence = defaultdict(list)
-        for frame_id in self.frame_ids:
-            frames_by_sequence[self.frame_sequence[frame_id]].append(frame_id)
-        for sequence, frame_ids in frames_by_sequence.items():
-            for camera_id in self.krt_dict:
-                for kind, folder in (('image', self.dir / 'images'), ('mask', self.mask_dir)):
-                    camera_dir = folder / sequence / camera_id
-                    on_disk = {p.stem for p in camera_dir.iterdir()} if camera_dir.is_dir() else set()
-                    missing = [f for f in frame_ids if f not in on_disk]
-                    for frame_id in missing:
-                        self.invalid_frame_cameras[frame_id].append(camera_id)
-                    if missing:
-                        logger.warning(f'{self.dir}: camera {camera_id} has a missing {kind} in {len(missing)} of '
-                                       f'{len(frame_ids)} frames of {sequence} (frame(s) {", ".join(missing[:5])}'
-                                       f'{", ..." if len(missing) > 5 else ""}); these frame/camera pairs are skipped.')
+        for frame_id in frames:
+            frames_by_sequence[self.get_sequenceid(frame_id)].append(frame_id)
+        missing = []
+        for sequence_frames in frames_by_sequence.values():
+            for asset, root in ((base_dataset.CameraAsset.IMAGE, self.image_dir),
+                                (base_dataset.CameraAsset.MASK, self.mask_dir)):
+                paths = [self._view_path(root, f, camera_id) for f in sequence_frames]
+                camera_dir = paths[0].parent
+                on_disk = {p.name for p in camera_dir.iterdir()} if camera_dir.is_dir() else set()
+                absent = [f for f, path in zip(sequence_frames, paths) if path.name not in on_disk]
+                if absent:
+                    missing.append(base_dataset.MissingCameraFiles(asset, str(camera_dir), absent))
+        return missing
 
     def _read_native_size(self):
         """The images' size, from one image of each camera (only the header is read)."""
@@ -246,24 +254,27 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         self.zoom = {}
         for camera_id, krt in self.krt_dict.items():
             K = krt['intrin'].copy()
-            focal = (K[0, 0] + K[1, 1]) / 2
-            zoom = AVA_FOCAL_PER_IMAGE_HEIGHT * self.native_height / focal
+            zoom, cx, cy = ava_zoom(K, self.native_height)
+            self.zoom[camera_id] = (zoom, cx, cy)
             K[0, 0] *= zoom
             K[1, 1] *= zoom
             krt['intrin'] = K
-            self.zoom[camera_id] = (zoom, K[0, 2], K[1, 2])
 
     def _zoomed(self, img: np.ndarray, camera_id: str, interpolation, border_value: int = 0) -> np.ndarray:
         """`img` (HxWxC, at any resolution of the camera's full image) zoomed by the camera's zoom about its
         principal point, padded with `border_value`."""
         zoom, cx, cy = self.zoom[camera_id]
         H, W = img.shape[:2]
-        # principal point in this image's pixels (pixel centers at +0.5), then the affine map on pixel indices
+        # principal point in this image's pixels
         cx, cy = cx * W / self.native_width, cy * H / self.native_height
-        M = np.array([[zoom, 0, (1 - zoom) * (cx - 0.5)], [0, zoom, (1 - zoom) * (cy - 0.5)]], dtype=np.float64)
-        out = cv2.warpAffine(img, M, (W, H), flags=interpolation, borderMode=cv2.BORDER_CONSTANT,
+        out = cv2.warpAffine(img, zoom_matrix(zoom, cx, cy), (W, H), flags=interpolation,
+                             borderMode=cv2.BORDER_CONSTANT,
                              borderValue=border_value)
         return out.reshape(img.shape)
+
+    @property
+    def image_dir(self) -> Path:
+        return self.dir / 'images'
 
     def get_krt_dict(self):
         return self.krt_dict
@@ -313,22 +324,18 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         camera_id = str(camera_id)
         missing = []
         if camera_id not in self.calibrated_camera_ids:
-            missing.append(base_dataset.MissingCameraFiles('calibration', str(self.dir / 'KRT'), list(frames)))
-        frames_by_sequence = defaultdict(list)
-        for frame_id in frames:
-            frames_by_sequence[self.get_sequenceid(frame_id)].append(frame_id)
-        for sequence, sequence_frames in frames_by_sequence.items():
-            for asset, folder in (('image', self.dir / 'images'), ('mask', self.mask_dir)):
-                camera_dir = folder / sequence / camera_id
-                absent = [f for f in sequence_frames if not (camera_dir / f'{f}.png').is_file()]
-                if absent:
-                    missing.append(base_dataset.MissingCameraFiles(asset, str(camera_dir), absent))
-        return missing
+            missing.append(base_dataset.MissingCameraFiles(base_dataset.CameraAsset.CALIBRATION, str(self.dir / 'KRT'),
+                                                           list(frames)))
+        return missing + self._missing_views(camera_id, frames)
 
     # --- registered meshes (the sequence evaluation's correspondence error) ---
 
+    def _tracked_mesh_path(self, frame_id: str, suffix: str) -> Path:
+        """tracked_mesh/<sequence>/<frame><suffix>: the mesh ('.bin') or the head pose ('_transform.txt')."""
+        return self.dir / 'tracked_mesh' / self.get_sequenceid(frame_id) / f'{frame_id}{suffix}'
+
     def tracked_mesh_path(self, frame_id: str) -> Path:
-        return self.dir / 'tracked_mesh' / self.get_sequenceid(frame_id) / f'{frame_id}.bin'
+        return self._tracked_mesh_path(frame_id, '.bin')
 
     def missing_registered_meshes(self) -> Optional[str]:
         """Why some frame of the frame list has no tracked mesh on disk (naming the first missing file), or None if
@@ -344,9 +351,8 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
 
     def load_headpose_and_verts(self, frame_id: str) -> Tuple[np.ndarray, np.ndarray]:
         """Head pose (4x4, head -> world) and the cleaned 5741 tracked vertices in world coordinates (mm)."""
-        mesh_dir = self.dir / 'tracked_mesh' / self.get_sequenceid(frame_id)
         headpose = np.eye(4, dtype=np.float32)
-        headpose[:3] = np.loadtxt(mesh_dir / f'{frame_id}_transform.txt', dtype=np.float32)
+        headpose[:3] = np.loadtxt(self._tracked_mesh_path(frame_id, '_transform.txt'), dtype=np.float32)
         verts_path = self.tracked_mesh_path(frame_id)
         if not verts_path.exists() and not self.require_verts:
             verts = np.zeros((NUM_TRACKED_VERTS, 3), dtype=np.float32)
@@ -356,8 +362,12 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         verts = (headpose[:3, :3] @ verts.T).T + headpose[:3, -1][None]
         return headpose, verts.astype(np.float32)
 
+    def _view_path(self, root: Path, frame_id: str, camera_id: str) -> Path:
+        """<root>/<sequence>/<camera>/<frame>.png: the layout of the images, the masks and the segmentations."""
+        return root / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png'
+
     def image_path(self, frame_id: str, camera_id: str) -> Path:
-        return self.dir / 'images' / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png'
+        return self._view_path(self.image_dir, frame_id, camera_id)
 
     def get_image_path(self, frame_id: str, camera_id: str) -> str:
         return str(self.image_path(frame_id, camera_id))
@@ -399,7 +409,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
         return np.array(arr)
 
     def _mask_path(self, frame_id: str, camera_id: str) -> Path:
-        return self.mask_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png'
+        return self._view_path(self.mask_dir, frame_id, camera_id)
 
     def _studio_background(self, frame_id: str, camera_id: str, shape: Tuple[int, int]) -> np.ndarray:
         """The view's studio background inside the mask (`studio_background`), HxW bool at `shape`."""
@@ -435,8 +445,7 @@ class MultifaceSingleCaptureDataset(base_dataset.BaseSingleCaptureDataset):
                 return None
             sg = np.zeros((self.native_height, self.native_width), dtype=np.uint8)
         else:
-            sg = self._read_single_channel(
-                self.segmentation_dir / self.get_sequenceid(frame_id) / camera_id / f'{frame_id}.png')
+            sg = self._read_single_channel(self._view_path(self.segmentation_dir, frame_id, camera_id))
         sg[self._studio_background(frame_id, camera_id, sg.shape)] = noloss_label
         return self._zoomed_single_channel(sg, camera_id, border_value=noloss_label)
 

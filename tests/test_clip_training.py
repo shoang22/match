@@ -260,7 +260,7 @@ def test_validation_on_a_clip_scores_its_frames_as_per_frame_matchs_validation_s
     torch.testing.assert_close(on_clip[f'validation_val/{k}'], on_frames[f'validation_val/{k}'], atol=1e-4, rtol=1e-4)
 
 
-TRAIN_CONFIG ='configs/match/train_temporal_match.gin'
+TRAIN_CONFIG = 'configs/match/train_temporal_match.gin'
 SMOKE_CONFIG = 'configs/match/train_temporal_match_smoketest.gin'
 
 

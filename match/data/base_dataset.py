@@ -2,6 +2,7 @@
 # Please refer to the license available under https://github.com/facebookresearch/ava-256/blob/a9d2fbe85c2139d1c072212287b484309f3460e7/LICENSE
 
 import bisect
+import enum
 import io
 from collections import OrderedDict
 from pathlib import Path
@@ -36,13 +37,23 @@ from torchvision.transforms import InterpolationMode
 T = TypeVar("T")
 
 
+class CameraAsset(enum.Enum):
+    """What a capture holds of each camera."""
+    CALIBRATION = 'calibration'
+    IMAGE = 'image'
+    MASK = 'mask'
+
+    def __str__(self):
+        return self.value
+
+
 class MissingCameraFiles(NamedTuple):
     """A camera's file that a capture lacks for some frames, as `missing_camera_files` reports it.
 
-    asset: 'calibration', 'image' or 'mask'. location: where it was looked for (a file or folder). frames: the
-    frames it is missing for (all of them for calibration).
+    location: where it was looked for (a file or folder). frames: the frames it is missing for (all of them for
+    calibration).
     """
-    asset: str
+    asset: CameraAsset
     location: str
     frames: List[str]
 
