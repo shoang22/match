@@ -15,7 +15,8 @@ import json
 import statistics
 from pathlib import Path
 
-COLUMNS = ['sequence', 'frames', 'texture filter sigma', 'PSNR', 'SSIM', 'LPIPS', 'uncovered', 'PSNR covered', 'unscored views',
+COLUMNS = ['sequence', 'frames', 'texture filter sigma', 'PSNR', 'SSIM', 'LPIPS', 'uncovered', 'PSNR covered',
+           'unscored views',
            'raw flicker (real)', 'flow-aligned error (real)', 'jitter mm', 'correspondence error, skin mm',
            'its motion error, skin mm', 'wall time min', 'peak GPU GiB']
 FORMATS = {'PSNR': '{:.2f}', 'SSIM': '{:.3f}', 'LPIPS': '{:.3f}', 'uncovered': '{:.1%}', 'PSNR covered': '{:.2f}',
