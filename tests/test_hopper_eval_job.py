@@ -46,7 +46,11 @@ def run_job(tmp_path):
                '#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/torchrun_args"\necho "--" >> "$HOME/torchrun_args"\n'
                'echo "${PYTORCH_CUDA_ALLOC_CONF:-unset}" >> "$HOME/alloc_conf"\n'
                'echo "${TORCH_EXTENSIONS_DIR:-unset}" > "$HOME/extensions_dir"\n'
-               '{ echo "${TMPDIR:-unset}"; [ -d "${TMPDIR:-/nonexistent}" ] && echo exists || echo missing; } > "$HOME/tmpdir"\n')
+               '{ echo "${TMPDIR:-unset}"; [ -d "${TMPDIR:-/nonexistent}" ] && echo exists || echo missing; } > "$HOME/tmpdir"\n'
+               # what gsplat finds in its build folder, and a rebuild of it, as ninja does when it judges the build stale
+               'cat "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda/gsplat_cuda.so" > "$HOME/gsplat_seen" 2>/dev/null\n'
+               'ls "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda" > "$HOME/gsplat_files" 2>/dev/null\n'
+               'echo rebuilt > "${TORCH_EXTENSIONS_DIR:-/nonexistent}/gsplat_cuda/gsplat_cuda.so" 2>/dev/null; true\n')
     executable(home / 'env/bin/nvidia-smi',
                '#!/bin/sh\ncase "$*" in *compute_cap*) echo 8.0 ;; *) echo "NVIDIA A100-SXM4-80GB" ;; esac\n')
     executable(home / 'env/bin/ffmpeg', '#!/bin/sh\n')
@@ -122,13 +126,36 @@ def test_the_job_links_data_assets_and_experiments_from_scratch(run_job, tmp_pat
         assert (tmp_path / 'checkout' / d).resolve() == tmp_path / 'scratch' / d
 
 
-def test_the_job_builds_gsplat_per_gpu_architecture_as_the_training_job_does(run_job, tmp_path):
-    # gsplat compiles its CUDA kernels on first use; an A100 build in a cache an H100 job shares would not load there
+def shared_gsplat_build(tmp_path, arch='sm_80'):
+    so = tmp_path / f'home/.cache/torch_extensions/{arch}/gsplat_cuda/gsplat_cuda.so'
+    so.parent.mkdir(parents=True)
+    so.write_text(f'built for {arch}')
+    return so
+
+
+def test_the_job_starts_from_the_shared_gsplat_build_of_its_gpu_architecture(run_job, tmp_path):
+    # gsplat compiles its CUDA kernels on first use (~3 min); an A100 build would not load on an H100
+    shared_gsplat_build(tmp_path, 'sm_80')
+    shared_gsplat_build(tmp_path, 'sm_90')
+
     result, _, _ = run_job(JOB, EVAL_8870559)
 
     assert result.returncode == 0, result.stderr
-    extensions_dir = (tmp_path / 'home/extensions_dir').read_text().strip()
-    assert extensions_dir == str(tmp_path / 'home/.cache/torch_extensions/sm_80')
+    assert (tmp_path / 'home/gsplat_seen').read_text() == 'built for sm_80'
+
+
+def test_a_gsplat_rebuild_in_one_job_leaves_the_shared_build_alone(run_job, tmp_path):
+    # ninja rebuilt the shared NFS build while other jobs had its library loaded: they died of SIGBUS at exit (4357200,
+    # 4357201, 4357199) and a concurrent build stopped at 'Stale file handle' (4357304, #83)
+    so = shared_gsplat_build(tmp_path)
+
+    result, _, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert so.read_text() == 'built for sm_80'
+    extensions_dir = Path((tmp_path / 'home/extensions_dir').read_text().strip())
+    tmpdir = Path((tmp_path / 'home/tmpdir').read_text().split()[0])
+    assert tmpdir in extensions_dir.parents
 
 
 FFMPEG_MODULES = ['ffmpeg/4.4.1-3l', 'ffmpeg/4.2.2-ey', 'ffmpeg/4.2.2-s3']  # Hopper's, newest first
@@ -443,3 +470,15 @@ def test_each_job_gets_its_own_temp_dir_and_removes_it(run_job, tmp_path):
     assert len(set(seen)) == 2
     assert str(shared) not in seen
     assert not any(Path(t).exists() for t in seen)
+
+
+def test_the_job_leaves_behind_a_build_lock_another_job_holds_in_the_shared_build(run_job, tmp_path):
+    # torch waits for as long as a build folder holds a lock file
+    so = shared_gsplat_build(tmp_path)
+    (so.parent / 'lock').write_text('')
+
+    result, _, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'home/gsplat_files').read_text().split() == ['gsplat_cuda.so']
+    assert (so.parent / 'lock').exists()

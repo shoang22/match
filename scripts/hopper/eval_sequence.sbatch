@@ -61,10 +61,21 @@ echo "temp dir $TMPDIR ($(stat -f -c %T "$TMPDIR")); free: $(df -h --output=avai
 # GPU nodes have no git: `hop submit` passes the commit it checked out as HOPPER_SHA.
 echo "commit ${HOPPER_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)} on $(hostname), data in $root"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-# gsplat builds its CUDA kernels on first use: one build per GPU architecture (as the training job, #82), so A100 and
-# H100 jobs don't load each other's.
+# gsplat builds its CUDA kernels on first use, one build per GPU architecture (as the training job, #82). Every import
+# runs ninja over that build, which rebuilds it when the CUDA headers it depends on look newer, as they can on another
+# node. In the shared build on NFS, such a rebuild replaced the library under running jobs: they died of SIGBUS at exit
+# (4357199, 4357200, 4357201), and one rebuilding at the same time stopped at 'Stale file handle' (4357304, #83). So
+# each job works on its own copy of the shared build, in its temp dir, and never writes the shared one; a rebuild
+# (~3 min) stays in the job. The copy leaves out lock files, which torch would wait on.
 cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1)
-export TORCH_EXTENSIONS_DIR="$HOME/.cache/torch_extensions/sm_${cap//./}"
+shared_build="$HOME/.cache/torch_extensions/sm_${cap//./}"
+export TORCH_EXTENSIONS_DIR="$TMPDIR/torch_extensions"
+mkdir -p "$TORCH_EXTENSIONS_DIR"
+if [ -d "$shared_build" ]; then
+  cp -a "$shared_build/." "$TORCH_EXTENSIONS_DIR/"
+  find "$TORCH_EXTENSIONS_DIR" -name lock -type f -delete
+fi
+echo "gsplat build: a copy of $shared_build in $TORCH_EXTENSIONS_DIR"
 
 # Encode two frames as the eval's videos are encoded before any GPU work: job 4353589 scored every frame and then
 # failed at grid.mp4 (#79). Prints the encoder it used: the ffmpeg on PATH, else (printing why not) OpenCV's own
