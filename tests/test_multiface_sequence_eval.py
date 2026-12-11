@@ -19,6 +19,7 @@ import eval_sequence_script  # noqa: E402
 import synthetic_capture  # noqa: E402
 import synthetic_multiface as synth  # noqa: E402
 import tiny_match  # noqa: E402
+from match.sequence_eval import frames as eval_sequence_frames  # noqa: E402
 from match.sequence_eval import metrics as seq_metrics  # noqa: E402
 from match.options import Options  # noqa: E402
 from match.sequence_eval.frames import HeldOutCameraError  # noqa: E402
@@ -93,6 +94,18 @@ def test_a_heldout_camera_missing_a_file_of_a_multiface_capture_fails_naming_cam
     (line,) = [line for line in str(error.value).splitlines() if camera in line]
     assert asset in line and '000105' in line
     assert not any(c in str(error.value) for c in HELDOUT if c != camera)
+
+
+def test_a_camera_is_on_disk_for_the_frames_it_has_calibration_an_image_and_a_mask_for(tmp_path):
+    camera = HELDOUT[0]
+    synthetic = synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks', sequences={'SEN_first_sentence': 3},
+                                    missing_images=[('000102', camera)], missing_masks=[('000108', camera)])
+    capture = multiface_capture(synthetic)
+    frames = eval_sequence_frames.frame_ids(capture)
+
+    assert eval_sequence_frames.camera_frames_on_disk(capture, camera, frames) == {'000105'}
+    assert eval_sequence_frames.camera_frames_on_disk(capture, HELDOUT[1], frames) == set(frames)
+    assert eval_sequence_frames.camera_frames_on_disk(capture, '499999', frames) == set()  # not in KRT
 
 
 def test_a_heldout_camera_without_calibration_fails_naming_the_calibration(tmp_path):
@@ -202,3 +215,21 @@ def test_the_eval_configs_grid_video_shows_every_frame_of_a_30_fps_sequence(eval
     schedule = eval_sequence.seq_outputs.output_frame_schedule(frame_ids, gin.query_parameter('eval_sequence.fps'), 90)
 
     assert sorted(set(schedule)) == list(range(123))
+
+
+OTHER_EVAL_CONFIGS = sorted(str(p) for p in Path('configs/match').glob('eval_sequence*.gin') if str(p) != CONFIG)
+
+
+@pytest.mark.parametrize('config', OTHER_EVAL_CONFIGS)
+def test_every_other_eval_config_sets_the_frame_ids_per_second_its_captures_do_not_record(config):
+    # eval_sequence.capture_fps has no default: Ava-256 and calibrated captures do not record their frame rate
+    gin.clear_config()
+    try:
+        gin.parse_config_files_and_bindings(config_files=[config], bindings=[], skip_unknown=True)
+        value = gin.query_parameter('eval_sequence.capture_fps')
+        if str(value).startswith('%'):  # a macro
+            value = gin.query_parameter(str(value))
+    finally:
+        gin.clear_config()
+
+    assert isinstance(value, int) and value > 0
