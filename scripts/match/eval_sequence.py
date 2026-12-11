@@ -305,14 +305,15 @@ def run_frames(runner, plan, predictor, panels, collectors, video, preview):
 
 
 def write_outputs(out_dir, video, preview, metrics, meter: seq_outputs.ResourceMeter = None):
-    """Finishes the files of the run. Configs are copied at the start of the run. With a meter, metrics.json gets
-    the run's wall time and peak GPU memory up to here."""
-    video.finish()
-    preview.finish()
+    """Finishes the files of the run. Configs are copied at the start of the run. The plots and metrics.json come
+    first, so the scores are kept if a video fails to encode (#79). With a meter, metrics.json gets the run's wall
+    time and peak GPU memory up to here (video encoding not included)."""
     metrics['plots'] = seq_plots.write_metric_plots(out_dir, metrics)
     if meter is not None:
         metrics.update(meter.section())
     seq_outputs.write_metrics_json(out_dir, metrics)
+    video.finish()
+    preview.finish()
 
 
 @gin.configurable()

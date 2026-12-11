@@ -42,12 +42,25 @@ def run_job(tmp_path):
     executable(home / 'env/bin/nvidia-smi',
                '#!/bin/sh\ncase "$*" in *compute_cap*) echo 8.0 ;; *) echo "NVIDIA A100-SXM4-80GB" ;; esac\n')
     executable(home / 'env/bin/ffmpeg', '#!/bin/sh\n')
+    # the video-encoding check (scripts/hopper/check_video_encoding.py): records its call; passes only with the ffmpeg
+    # $VIDEO_CHECK_PASSES_WITH names (the module loaded last, or 'path' for the one on PATH before any module load)
+    executable(home / 'env/bin/python',
+               '#!/bin/sh\necho "$@" >> "$HOME/python_calls"\n'
+               'current=$(tail -n 1 "$HOME/loaded" 2>/dev/null || true)\n'
+               '[ "${current:-path}" = "${VIDEO_CHECK_PASSES_WITH:-path}" ] && exit 0\n'
+               'echo "check_video_encoding: ffmpeg from ${current:-path} cannot encode the eval videos" >&2\nexit 1\n')
+    # Lmod's `module`: records its calls; `module load <m>` fails for the modules in $MODULES_MISSING
+    executable(home / 'lmod/bin/module',
+               '#!/bin/sh\necho "$@" >> "$HOME/module_calls"\n'
+               'case " $MODULES_MISSING " in *" $2 "*) echo "Lmod: unknown module $2" >&2; exit 1 ;; esac\n'
+               '[ "$1" = load ] && echo "$2" >> "$HOME/loaded"\nexit 0\n')
     (checkout / 'scripts').mkdir(parents=True)
     (checkout / 'scripts/hopper').symlink_to(HOPPER)
 
     def run(job, *args, **extra_env):
-        env = {'HOME': str(home), 'HOPPER_OUT': str(tmp_path / 'scratch'), 'PATH': '/usr/bin:/bin', **extra_env}
-        for record in ['torchrun_args', 'alloc_conf']:  # from an earlier run in the same test
+        env = {'HOME': str(home), 'HOPPER_OUT': str(tmp_path / 'scratch'), 'PATH': f'{home}/lmod/bin:/usr/bin:/bin',
+               **extra_env}
+        for record in ['torchrun_args', 'alloc_conf', 'python_calls', 'module_calls', 'loaded']:  # from an earlier run
             (home / record).unlink(missing_ok=True)
         result = subprocess.run(['bash', str(job), *args], cwd=checkout, env=env, capture_output=True, text=True)
         calls, args_file = [], home / 'torchrun_args'
@@ -108,6 +121,58 @@ def test_the_job_builds_gsplat_per_gpu_architecture_as_the_training_job_does(run
     assert result.returncode == 0, result.stderr
     extensions_dir = (tmp_path / 'home/extensions_dir').read_text().strip()
     assert extensions_dir == str(tmp_path / 'home/.cache/torch_extensions/sm_80')
+
+
+FFMPEG_MODULES = ['ffmpeg/4.4.1-3l', 'ffmpeg/4.2.2-ey', 'ffmpeg/4.2.2-s3']  # Hopper's, newest first
+
+
+def test_the_job_checks_that_ffmpeg_encodes_the_videos_before_the_eval(run_job, tmp_path):
+    result, calls, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'home/python_calls').read_text().split() == ['scripts/hopper/check_video_encoding.py']
+    assert not (tmp_path / 'home/module_calls').exists()  # the ffmpeg on PATH encodes: no module is loaded
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('working', FFMPEG_MODULES)
+def test_the_job_loads_hoppers_ffmpeg_modules_in_turn_until_one_encodes_the_videos(run_job, tmp_path, working):
+    # job 4353589's ffmpeg failed on dgx001; the login nodes differ in whether /usr/bin/ffmpeg exists
+    result, calls, _ = run_job(JOB, EVAL_8870559, VIDEO_CHECK_PASSES_WITH=working)
+
+    assert result.returncode == 0, result.stderr
+    tried = FFMPEG_MODULES[:FFMPEG_MODULES.index(working) + 1]
+    assert (tmp_path / 'home/module_calls').read_text().splitlines() == [f'load {m}' for m in tried]
+    assert len((tmp_path / 'home/python_calls').read_text().splitlines()) == 1 + len(tried)
+    assert len(calls) == 1
+
+
+def test_the_job_skips_an_ffmpeg_module_that_does_not_load(run_job, tmp_path):
+    result, calls, _ = run_job(JOB, EVAL_8870559, VIDEO_CHECK_PASSES_WITH='ffmpeg/4.2.2-ey',
+                               MODULES_MISSING='ffmpeg/4.4.1-3l')
+
+    assert result.returncode == 0, result.stderr
+    assert 'Lmod: unknown module ffmpeg/4.4.1-3l' in result.stderr
+    assert len(calls) == 1
+
+
+def test_the_job_stops_before_the_eval_printing_every_error_when_no_ffmpeg_encodes_the_videos(run_job):
+    # job 4353589 found out only after 8-12 GPU-minutes per sequence
+    result, calls, _ = run_job(JOB, EVAL_8870559, VIDEO_CHECK_PASSES_WITH='none')
+
+    assert result.returncode != 0
+    assert calls == []
+    for ffmpeg in ['path', *FFMPEG_MODULES]:
+        assert f'ffmpeg from {ffmpeg} cannot encode the eval videos' in result.stderr
+
+
+def test_the_job_stops_before_the_eval_when_the_ffmpeg_on_path_fails_and_there_is_no_module_command(run_job):
+    result, calls, _ = run_job(JOB, EVAL_8870559, VIDEO_CHECK_PASSES_WITH='none', PATH='/usr/bin:/bin')
+
+    assert result.returncode != 0
+    assert calls == []
+    assert 'ffmpeg from path cannot encode the eval videos' in result.stderr
+    assert 'module' in result.stderr
 
 
 def test_the_job_asks_for_one_80_gb_card(run_job):
@@ -189,3 +254,16 @@ def test_the_cost_job_runs_temporal_match_at_the_hopper_clip_length_on_8870559_i
 
 def test_the_cost_job_runs_on_one_80_gb_card():
     assert sbatch_option(COST, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
+
+
+def test_the_cost_job_writes_to_folders_no_earlier_submission_used(run_job):
+    # 4353590 and 4354391 (cancelled) were submitted with these; 4354391 may have started before it was cancelled
+    earlier = {f'experiments/match/eval_sequence/ticket79_temporal_init_clip40_{mode}_8870559'
+               for mode in ('block', 'sliding')}
+    out_dirs = set()
+    for task in (0, 1):
+        _, bindings, _ = cost_task(run_job, task)
+        (out_dir,) = [b for b in bindings if b.startswith('OUT_DIR = ')]
+        out_dirs.add(out_dir.removeprefix('OUT_DIR = ').strip("'"))
+
+    assert not out_dirs & earlier
