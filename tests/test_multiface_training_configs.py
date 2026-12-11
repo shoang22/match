@@ -339,9 +339,25 @@ def hopper_config_with_82s_choices(tmp_path, monkeypatch):
   monkeypatch.chdir(tmp_path)
 
 
-@pytest.mark.parametrize('config', [PER_FRAME_HOPPER_CONFIG], ids=['loss-off'])
-def test_a_step_budget_and_frequencies_set_on_the_temporal_hopper_config_apply_to_the_attention_off_cell(
+@pytest.mark.parametrize('config', [PER_FRAME_HOPPER_CONFIG, PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG],
+                         ids=['loss-off', 'loss-on'])
+def test_a_step_budget_and_frequencies_set_on_the_temporal_hopper_config_apply_to_both_attention_off_cells(
     hopper_config_with_82s_choices, config):
   opt = parsed_options(config)
 
   assert (opt.max_train_steps, opt.save_freq, opt.eval_freq) == tuple(SET_BY_82.values())
+
+
+def test_the_attention_off_cell_with_the_trajectory_loss_adds_the_temporal_cells_30_fps_weight_and_nothing_else():
+  per_frame, opt, temporal_loss = (parsed_options(PER_FRAME_HOPPER_CONFIG),
+                                   parsed_options(PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG),
+                                   parsed_options(HOPPER_TEMPORAL_LOSS_CONFIG))
+
+  assert opt.temporal_loss_weight == 2.5e-3 and opt.temporal_loss_rgb_weight == 1000.  # temporal_loss_multiface.gin
+  assert (opt.temporal_loss_weight, opt.temporal_loss_rgb_weight) == (
+      temporal_loss.temporal_loss_weight, temporal_loss.temporal_loss_rgb_weight)
+  for k in ('temporal', 'train_offset_head_only', 'fine_tune', 'optimizer') + SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(per_frame, k), k
+  for k in SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(temporal_loss, k), k
+  assert opt.base_folder not in (per_frame.base_folder, temporal_loss.base_folder)
