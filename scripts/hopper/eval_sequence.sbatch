@@ -32,10 +32,32 @@ source "$HOME/miniforge/bin/activate" match || { echo "could not activate the ma
 set -eo pipefail
 
 root=${HOPPER_OUT:-${SCRATCH:-/scratch/$USER}/match}
+# `hop submit` runs every job of a commit in one worktree, so array tasks and jobs starting together link at the same
+# moment: a task that loses the race finds the link made (job 4357197_1 stopped at "ln: ... File exists", #83).
 for d in data assets experiments; do
   mkdir -p "$root/$d"
-  [ -e "$d" ] || ln -s "$root/$d" "$d"
+  [ -e "$d" ] || ln -s "$root/$d" "$d" 2>/dev/null || true
+  [ "$(readlink -f "$d")" = "$(readlink -f "$root/$d")" ] || { echo "$d is not a link to $root/$d" >&2; exit 1; }
 done
+# A temp dir of this job's own on the node's local disk (else tmpfs), removed at exit. MatchRunner stages the pretrained
+# checkpoint in $TMPDIR/<output folder name>, where safetensors maps it into memory, and multiprocessing keeps its files
+# in $TMPDIR. The inherited TMPDIR is on NFS (#79: '.nfs...' busy files at multiprocessing's cleanup) and is shared by
+# jobs evaluating the same segment into folders of the same name; both temporal evals of #83 (4357197_0, 4357201)
+# died of SIGBUS at exit after writing every output.
+private_tmp() {
+  local base
+  for base in /tmp /dev/shm; do
+    [ -d "$base" ] && [ -w "$base" ] || continue
+    case $(stat -f -c %T "$base" 2>/dev/null) in nfs*|lustre|gpfs|fuse*|'') continue ;; esac
+    mktemp -d "$base/match-eval-${SLURM_JOB_ID:-$$}.XXXXXX" && return
+  done
+  mktemp -d  # no local disk: a private folder in the inherited TMPDIR
+}
+TMPDIR=$(private_tmp)
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
+echo "temp dir $TMPDIR ($(stat -f -c %T "$TMPDIR")); free: $(df -h --output=avail "$TMPDIR" | tail -n 1 | tr -d ' ') there," \
+  "$(df -h --output=avail /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ') in /dev/shm"
 # GPU nodes have no git: `hop submit` passes the commit it checked out as HOPPER_SHA.
 echo "commit ${HOPPER_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)} on $(hostname), data in $root"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader

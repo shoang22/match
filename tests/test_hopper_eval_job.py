@@ -45,7 +45,8 @@ def run_job(tmp_path):
     executable(home / 'env/bin/torchrun',
                '#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/torchrun_args"\necho "--" >> "$HOME/torchrun_args"\n'
                'echo "${PYTORCH_CUDA_ALLOC_CONF:-unset}" >> "$HOME/alloc_conf"\n'
-               'echo "${TORCH_EXTENSIONS_DIR:-unset}" > "$HOME/extensions_dir"\n')
+               'echo "${TORCH_EXTENSIONS_DIR:-unset}" > "$HOME/extensions_dir"\n'
+               '{ echo "${TMPDIR:-unset}"; [ -d "${TMPDIR:-/nonexistent}" ] && echo exists || echo missing; } > "$HOME/tmpdir"\n')
     executable(home / 'env/bin/nvidia-smi',
                '#!/bin/sh\ncase "$*" in *compute_cap*) echo 8.0 ;; *) echo "NVIDIA A100-SXM4-80GB" ;; esac\n')
     executable(home / 'env/bin/ffmpeg', '#!/bin/sh\n')
@@ -394,3 +395,48 @@ def test_the_tce049_jobs_write_to_folders_no_earlier_submission_used(run_job, jo
 
     assert folder.startswith('experiments/match/eval_sequence/')
     assert folder.removeprefix('experiments/match/eval_sequence/') not in earlier
+
+
+# --- jobs sharing one checkout (hop submit runs every job of a commit in the same worktree) ---
+
+# ln that loses a race: another job's task makes the link between this task's check and its ln
+LOSING_LN = '#!/bin/sh\n/bin/ln "$@" && echo "ln: failed to create symbolic link: File exists" >&2\nexit 1\n'
+
+
+def test_the_job_runs_when_another_task_links_data_at_the_same_moment(run_job, tmp_path):
+    # job 4357197_1 stopped after 6 s at "ln: failed to create symbolic link 'data': File exists"
+    executable(tmp_path / 'home/env/bin/ln', LOSING_LN)
+
+    result, calls, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    for d in ['data', 'assets', 'experiments']:
+        assert (tmp_path / 'checkout' / d).resolve() == tmp_path / 'scratch' / d
+
+
+def test_the_job_still_refuses_a_data_path_that_is_not_the_link_it_needs(run_job, tmp_path):
+    (tmp_path / 'checkout/data').write_text('not a link')
+
+    result, calls, _ = run_job(JOB, EVAL_8870559)
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+def test_each_job_gets_its_own_temp_dir_and_removes_it(run_job, tmp_path):
+    # MatchRunner stages the pretrained checkpoint in $TMPDIR/<output folder name>: jobs evaluating the same segment
+    # into folders of the same name would share it, on NFS when TMPDIR is there (#83)
+    shared = tmp_path / 'shared_tmp'
+    shared.mkdir()
+    seen = []
+    for _ in range(2):
+        result, _, _ = run_job(JOB, EVAL_8870559, TMPDIR=str(shared))
+        assert result.returncode == 0, result.stderr
+        tmpdir, exists = (tmp_path / 'home/tmpdir').read_text().split()
+        assert exists == 'exists'
+        seen.append(tmpdir)
+
+    assert len(set(seen)) == 2
+    assert str(shared) not in seen
+    assert not any(Path(t).exists() for t in seen)
