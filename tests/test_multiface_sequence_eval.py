@@ -8,7 +8,6 @@ Run: CUDA_VISIBLE_DEVICES= conda run -n match python -m pytest -q tests/test_mul
 """
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import gin
 import pytest
@@ -17,6 +16,7 @@ if not Path('assets').exists():
     pytest.skip('assets/ is missing; see the worktree section of CLAUDE.md', allow_module_level=True)
 
 import eval_sequence_script  # noqa: E402
+import synthetic_capture  # noqa: E402
 import synthetic_multiface as synth  # noqa: E402
 import tiny_match  # noqa: E402
 from match.sequence_eval import metrics as seq_metrics  # noqa: E402
@@ -33,6 +33,16 @@ def multiface_capture(capture, **overrides):
                   head_crop=False, training=None, require_segmentation=False)
     kwargs.update(overrides)
     return eval_sequence.single_capture(eval_sequence.data.get_dataset_cls('multiface')(**kwargs))
+
+
+def calibrated_capture(tmp_path):
+    """A capture of a dataset type that records no frame rate (tests/synthetic_capture.py, `calibrated`)."""
+    synthetic = synthetic_capture.write_capture(tmp_path / 'capture', tmp_path / 'capture_masks', nframes=2)
+    dataset = eval_sequence.data.get_dataset_cls('calibrated')(
+        root_path=str(synthetic.root), mask_directory=str(synthetic.mask_dir), height=128, width=83,
+        camera_angles=synthetic_capture.AVA_CAMERA_ANGLES, training=None, require_verts=False,
+        require_segmentation=False)
+    return eval_sequence.single_capture(dataset)
 
 
 def test_a_multiface_capture_with_tracked_meshes_is_scored_per_face_area(tmp_path):
@@ -94,30 +104,48 @@ def test_a_heldout_camera_without_calibration_fails_naming_the_calibration(tmp_p
 
 # --- capture fps (frame IDs per second) ---
 
-def test_the_eval_reads_a_multiface_captures_frame_ids_per_second_from_its_frame_list(tmp_path):
-    # The synthetic frame list steps by 3 within a sequence, as the release's does: 30 fps on a 90 Hz clock
-    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks'))
+def capture_with_frame_step(tmp_path, frame_step, nframes=4, **overrides):
+    """A capture whose frame_list.txt steps its frame IDs by `frame_step` within a sequence."""
+    root = tmp_path / f'step{frame_step}'
+    synthetic = synth.write_capture(root / 'multiface', root / 'masks', sequences={'SEN_first_sentence': nframes},
+                                    frame_step=frame_step)
+    return multiface_capture(synthetic, **overrides)
 
-    assert eval_sequence.resolve_capture_fps(capture, configured=None) == 90
-    assert eval_sequence.resolve_capture_fps(capture, configured=90) == 90
+
+def test_the_eval_reads_a_multiface_captures_frame_ids_per_second_in_proportion_to_its_frame_id_step(tmp_path):
+    # The camera rate is fixed, so the frame IDs per second follow how far apart frame_list.txt numbers the frames
+    fps = {step: eval_sequence.resolve_capture_fps(capture_with_frame_step(tmp_path, step), configured=None)
+           for step in (2, 4, 5)}
+
+    assert fps[4] == 2 * fps[2]
+    assert fps[5] * 2 == fps[2] * 5
+
+
+def test_the_eval_accepts_a_configured_capture_fps_that_agrees_with_the_multiface_frame_list(tmp_path):
+    capture = capture_with_frame_step(tmp_path, 2)
+    measured = eval_sequence.resolve_capture_fps(capture, configured=None)
+
+    assert eval_sequence.resolve_capture_fps(capture, configured=measured) == measured
 
 
 def test_the_eval_refuses_a_configured_capture_fps_that_disagrees_with_the_multiface_frame_list(tmp_path):
-    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks'))
+    # e.g. a config written for captures that number their frames 5 apart, run on one that numbers them 2 apart
+    other_step = eval_sequence.resolve_capture_fps(capture_with_frame_step(tmp_path, 5), configured=None)
+    capture = capture_with_frame_step(tmp_path, 2)
 
     with pytest.raises(ValueError, match='capture_fps'):
-        eval_sequence.resolve_capture_fps(capture, configured=30)
+        eval_sequence.resolve_capture_fps(capture, configured=other_step)
 
 
-def test_the_eval_reads_frame_ids_per_second_at_any_frame_stride(tmp_path):
-    capture = multiface_capture(synth.write_capture(tmp_path / 'multiface', tmp_path / 'masks',
-                                                    sequences={'SEN_first_sentence': 6}), frame_stride=2)
+def test_the_eval_reads_frame_ids_per_second_from_the_frame_list_not_the_frame_stride(tmp_path):
+    every_frame = eval_sequence.resolve_capture_fps(capture_with_frame_step(tmp_path, 2, nframes=6), configured=None)
+    every_other = capture_with_frame_step(tmp_path / 'strided', 2, nframes=6, frame_stride=2)
 
-    assert eval_sequence.resolve_capture_fps(capture, configured=None) == 90
+    assert eval_sequence.resolve_capture_fps(every_other, configured=None) == every_frame
 
 
-def test_a_capture_type_that_does_not_know_its_frame_rate_needs_the_configured_value():
-    capture = SimpleNamespace(dir='captures/background 1')
+def test_a_capture_type_that_does_not_know_its_frame_rate_needs_the_configured_value(tmp_path):
+    capture = calibrated_capture(tmp_path)
 
     assert eval_sequence.resolve_capture_fps(capture, configured=10) == 10
     with pytest.raises(ValueError, match='capture_fps'):

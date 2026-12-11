@@ -1,4 +1,4 @@
-# The temporal trajectory loss (#38) for 30 fps Multiface clips (#72), included by the Multiface trajectory smoothness configs.
+# The trajectory smoothness loss (#38) for 30 fps Multiface clips (#72), included by the Multiface configs that train with it.
 # Not a training config on its own. The loss itself is described in configs/match/temporal_loss.gin.
 #
 # The weight is rebalanced for the frame rate at initialization, as #44 proposes for the colour term, so that the loss adds what

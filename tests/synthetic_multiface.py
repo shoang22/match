@@ -154,12 +154,12 @@ def segmentation_image(camera, pose):
 
 def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=None, missing_images=(),
                   missing_masks=(), sequences_not_downloaded=(), color=IMAGE_COLOR, focal_scale=None,
-                  segmentation_dir=None, missing_meshes=()):
+                  segmentation_dir=None, missing_meshes=(), frame_step=3):
     """Writes one subject's capture.
 
     Args:
-        sequences: sequence name -> number of frames. Frame ids step by 3 (Multiface's 30 fps on a 90 Hz clock)
-            and run on from one sequence to the next.
+        sequences: sequence name -> number of frames. Frame ids step by `frame_step` (3 in the release: Multiface's
+            30 fps on a 90 Hz clock) and run on from one sequence to the next.
         missing_images / missing_masks: (frame id, camera id) pairs to leave out.
         missing_meshes: frame ids whose tracked mesh (`<frame>.bin`) is left out; the head pose is still written.
         sequences_not_downloaded: sequence name -> number of frames, listed in frame_list.txt but without
@@ -187,7 +187,7 @@ def write_capture(root, mask_dir, subject='6795937', date='20180227', sequences=
         frame_ids = []
         for _ in range(nframes):
             frame_id = f'{frame_number:06d}'
-            frame_number += 3
+            frame_number += frame_step
             frame_ids.append(frame_id)
             frame_list.append(f'{sequence} {frame_id}')
             if not downloaded:
