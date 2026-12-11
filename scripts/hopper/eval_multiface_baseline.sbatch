@@ -3,7 +3,8 @@
 # sequences, one array task each, in one submission from the repo root:
 #   hop submit scripts/hopper/eval_multiface_baseline.sbatch --tag eval-baseline     (or: sbatch <this file>)
 # Each task runs scripts/hopper/eval_sequence.sbatch (data/assets/experiments links, environment) for its config and
-# writes to its own folder under experiments/match/eval_sequence/ticket79_baseline_uv_res_1024/ on $SCRATCH/match.
+# writes to its own folder under experiments/match/eval_sequence/ticket79_baseline_uv_res_1024_run2/ on $SCRATCH/match
+# (run2: job 4353589's partial outputs stay in ticket79_baseline_uv_res_1024/).
 #   task 0  held-out 8870559, SEN_a_good_morrow_to_you_my_boy (123 frames)
 #   task 1  held-out 5372021, SEN_a_good_morrow_to_you_my_boy (138 frames)
 #   task 2  held-out 002645310, SEN_a_good_morrow_to_you_my_boy (98 frames)
@@ -33,4 +34,4 @@ config=${CONFIGS[$task]:-}
 [ -n "$config" ] || { echo "no config for array task $task (tasks 0-$((${#CONFIGS[@]} - 1)))" >&2; exit 2; }
 name=$(basename "$config" .gin)
 exec bash scripts/hopper/eval_sequence.sbatch "$config" \
-  --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/ticket79_baseline_uv_res_1024/${name#eval_sequence_}'"
+  --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/ticket79_baseline_uv_res_1024_run2/${name#eval_sequence_}'"
