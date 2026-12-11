@@ -2,8 +2,9 @@
 
     python -m match.sequence_eval.table <run folder> [<run folder> ...]
 
-Columns: image quality on the held-out cameras (mean over cameras of each camera's mean over frames) and the number of
-held-out views it could not score (blank frames, metrics.ImageMetrics), flicker and flow-aligned error of the
+Columns: image quality on the held-out cameras (mean over cameras of each camera's mean over frames), the share of the
+mask the Gaussians don't cover and the PSNR where they do (metrics.ImageCoverage), the number of held-out views it
+could not score (blank frames, metrics.ImageMetrics), flicker and flow-aligned error of the
 prediction with the real footage's in brackets, geometric jitter (final), correspondence
 error on the face skin and its frame-to-frame motion error, and the run's wall time and peak allocated GPU memory.
 A cell is empty where the run has no such section (no registered meshes, a flicker-only run, older code).
@@ -13,12 +14,12 @@ import json
 import statistics
 from pathlib import Path
 
-COLUMNS = ['sequence', 'frames', 'PSNR', 'SSIM', 'LPIPS', 'unscored views', 'raw flicker (real)',
-           'flow-aligned error (real)', 'jitter mm', 'correspondence error, skin mm', 'its motion error, skin mm',
-           'wall time min', 'peak GPU GiB']
-FORMATS = {'PSNR': '{:.2f}', 'SSIM': '{:.3f}', 'LPIPS': '{:.3f}', 'jitter mm': '{:.2f}',
-           'correspondence error, skin mm': '{:.2f}', 'its motion error, skin mm': '{:.3f}', 'wall time min': '{:.1f}',
-           'peak GPU GiB': '{:.1f}'}
+COLUMNS = ['sequence', 'frames', 'PSNR', 'SSIM', 'LPIPS', 'uncovered', 'PSNR covered', 'unscored views',
+           'raw flicker (real)', 'flow-aligned error (real)', 'jitter mm', 'correspondence error, skin mm',
+           'its motion error, skin mm', 'wall time min', 'peak GPU GiB']
+FORMATS = {'PSNR': '{:.2f}', 'SSIM': '{:.3f}', 'LPIPS': '{:.3f}', 'uncovered': '{:.1%}', 'PSNR covered': '{:.2f}',
+           'jitter mm': '{:.2f}', 'correspondence error, skin mm': '{:.2f}', 'its motion error, skin mm': '{:.3f}',
+           'wall time min': '{:.1f}', 'peak GPU GiB': '{:.1f}'}
 PAIR_FORMAT = '{:.4f} ({:.4f})'
 
 
@@ -39,6 +40,11 @@ def run_row(metrics: dict) -> dict:
     for column, key in [('PSNR', 'psnr'), ('SSIM', 'ssim'), ('LPIPS', 'lpips')]:
         if cameras:
             row[column] = statistics.fmean(metrics['summary'][c][key]['mean'] for c in cameras)
+    coverage = _get(metrics, 'coverage', 'summary') or {}
+    covered_cameras = [c for c in coverage if c in metrics.get('heldout_cameras', [])]
+    for column, key in [('uncovered', 'uncovered'), ('PSNR covered', 'psnr_covered')]:
+        if covered_cameras:
+            row[column] = statistics.fmean(coverage[c][key]['mean'] for c in covered_cameras)
     if 'unscored_views' in metrics:
         row['unscored views'] = len(metrics['unscored_views'])
     temporal = _get(metrics, 'temporal', 'summary')

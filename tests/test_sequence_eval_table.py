@@ -58,6 +58,18 @@ def test_a_row_has_the_sequence_flicker_jitter_correspondence_error_and_cost():
     assert row['peak GPU GiB'] == 15.25
 
 
+def test_a_row_averages_coverage_over_the_heldout_cameras():
+    def camera(uncovered, psnr_covered):
+        return {'uncovered': {'mean': uncovered}, 'psnr_covered': {'mean': psnr_covered}}
+    coverage = {'summary': {'400016': camera(0.05, 23.0), '400028': camera(0.07, 24.0)}, 'unscored_views': []}
+
+    row = run_row(metrics(coverage=coverage))
+
+    assert row['uncovered'] == pytest.approx(0.06)
+    assert row['PSNR covered'] == pytest.approx(23.5)
+    assert run_row(metrics())['uncovered'] is None  # older code
+
+
 def test_a_row_counts_the_heldout_views_that_could_not_be_scored():
     unscored = [{'frame': '000009', 'camera': '400016', 'reason': 'the mask has no foreground pixels'}]
 
