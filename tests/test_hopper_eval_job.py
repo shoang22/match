@@ -259,14 +259,16 @@ def test_the_cost_job_runs_temporal_match_at_the_hopper_clip_length_on_8870559_i
     assert len({b for _, bindings, _ in tasks for b in bindings if b.startswith('OUT_DIR = ')}) == 2
 
 
-def test_the_cost_job_runs_on_one_80_gb_card():
-    assert sbatch_option(COST, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
+def test_the_cost_job_runs_on_one_a100_80_gb_card():
+    # the H100s are shelved (#79): the eval jobs run on gpuq
+    assert (sbatch_option(COST, 'partition'), sbatch_option(COST, 'gres')) == ('gpuq', 'gpu:A100.80gb:1')
 
 
 def test_the_cost_job_writes_to_folders_no_earlier_submission_used(run_job):
-    # 4353590 and 4354391 (cancelled) were submitted with these; 4354391 may have started before it was cancelled
-    earlier = {f'experiments/match/eval_sequence/ticket79_temporal_init_clip40_{mode}_8870559'
-               for mode in ('block', 'sliding')}
+    # 4353590 and 4354391 (cancelled) were submitted with the first, 4356701 (contrib-H100, cancelled) with the
+    # second; any of them may have started before it was cancelled
+    earlier = {f'experiments/match/eval_sequence/ticket79_temporal_init_clip40_{mode}_8870559{suffix}'
+               for mode in ('block', 'sliding') for suffix in ('', '_run2')}
     out_dirs = set()
     for task in (0, 1):
         _, bindings, _ = cost_task(run_job, task)
@@ -350,12 +352,11 @@ def test_the_tce049_baseline_job_runs_pretrained_per_frame_match_on_every_tce049
         assert alloc == ['unset']  # as in the local runs it must reproduce
 
 
-def test_the_tce049_baseline_job_runs_on_a_whole_card():
+def test_the_tce049_baseline_job_runs_on_a_whole_a100_40_gb_card():
     # not a MIG slice: MIG has no graphics contexts for the EGL rendering of the coarse-mesh and orbit panels.
-    # The A100 40GB, or whichever whole card the queue starts sooner (#83 moves jobs to the H100 when it does).
-    gres, partition = sbatch_option(TCE049_BASELINE, 'gres'), sbatch_option(TCE049_BASELINE, 'partition')
-    assert (partition, gres) in [('gpuq', 'gpu:A100.40gb:1'), ('gpuq', 'gpu:A100.80gb:1'),
-                                 ('contrib-H100', 'gpu:H100.80gb:1')]
+    # Per-frame MATCH peaks at 12.7 GiB. The H100s are shelved (#79).
+    partition, gres = sbatch_option(TCE049_BASELINE, 'partition'), sbatch_option(TCE049_BASELINE, 'gres')
+    assert (partition, gres) == ('gpuq', 'gpu:A100.40gb:1')
 
 
 def test_the_tce049_temporal_job_runs_temporal_match_at_initialization_at_the_hopper_clip_length(run_job):
@@ -371,5 +372,25 @@ def test_the_tce049_temporal_job_runs_temporal_match_at_initialization_at_the_ho
     assert out_dir.startswith("'experiments/match/eval_sequence/") and 'temporal_init' in out_dir
 
 
-def test_the_tce049_temporal_job_runs_on_one_80_gb_card():
-    assert sbatch_option(TCE049_TEMPORAL, 'gres') in ('gpu:A100.80gb:1', 'gpu:H100.80gb:1')
+def test_the_tce049_temporal_job_runs_on_one_a100_80_gb_card():
+    partition, gres = sbatch_option(TCE049_TEMPORAL, 'partition'), sbatch_option(TCE049_TEMPORAL, 'gres')
+    assert (partition, gres) == ('gpuq', 'gpu:A100.80gb:1')
+
+
+@pytest.mark.parametrize('job', [COST, TCE049_BASELINE, TCE049_TEMPORAL], ids=lambda j: j.name)
+def test_no_eval_job_runs_on_the_shelved_h100s(job):
+    assert sbatch_option(job, 'partition') != 'contrib-H100'
+    assert 'H100' not in sbatch_option(job, 'gres')
+
+
+@pytest.mark.parametrize('job, earlier', [
+    # 4354540 / 4354541 (cancelled) and 4356704 / 4356705 (contrib-H100, cancelled) were submitted with these
+    (TCE049_BASELINE, ['ticket83_baseline_uv_res_1024', 'ticket83_baseline_uv_res_1024_run2']),
+    (TCE049_TEMPORAL, ['ticket83_temporal_init_clip40', 'ticket83_temporal_init_clip40_run2']),
+], ids=['baseline', 'temporal'])
+def test_the_tce049_jobs_write_to_folders_no_earlier_submission_used(run_job, job, earlier):
+    _, bindings, _ = tce049_task(run_job, 0, job=job)
+    folder = binding(bindings, 'OUT_DIR').strip("'").rsplit('/', 1)[0]
+
+    assert folder.startswith('experiments/match/eval_sequence/')
+    assert folder.removeprefix('experiments/match/eval_sequence/') not in earlier
