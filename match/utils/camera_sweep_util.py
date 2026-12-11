@@ -122,13 +122,21 @@ def frames_to_video(frames_dir, video_path, fps, pix_fmt=None):
     frames_dir afterwards.
     pix_fmt: output pixel format, e.g. 'yuv420p' for players that don't handle
     the full-range yuvj420p that ffmpeg picks for JPEG input by default (None).
+    Raises RuntimeError with the end of ffmpeg's own error output if encoding
+    fails, and keeps frames_dir so the frames can be encoded again.
     """
     output_kwargs = {} if pix_fmt is None else {'pix_fmt': pix_fmt}
-    (
-      ffmpeg
-      .input(f'{frames_dir}/*.jpg', pattern_type='glob', framerate=fps)
-      .output(f'{video_path}', **output_kwargs)
-      .overwrite_output()
-      .run()
-    )
+    try:
+      (
+        ffmpeg
+        .input(f'{frames_dir}/*.jpg', pattern_type='glob', framerate=fps)
+        .output(f'{video_path}', **output_kwargs)
+        .overwrite_output()
+        .global_args('-loglevel', 'error')
+        .run(capture_stderr=True)
+      )
+    except ffmpeg.Error as e:
+      stderr = (e.stderr or b'').decode(errors='replace').strip()[-2000:]
+      raise RuntimeError(f'ffmpeg ({shutil.which("ffmpeg")}) could not encode {frames_dir} into {video_path}; '
+                         f'the frames are kept. ffmpeg said:\n{stderr}') from e
     shutil.rmtree(frames_dir)

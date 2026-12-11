@@ -46,6 +46,10 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n 1)
 export TORCH_EXTENSIONS_DIR="$HOME/.cache/torch_extensions/sm_${cap//./}"
 
+# Encode two frames as the eval's videos are encoded before any GPU work: job 4353589 scored every frame and then
+# failed at grid.mp4 (#79). Prints the ffmpeg it used; on failure, ffmpeg's own error output.
+PYTHONPATH=$(pwd) python scripts/hopper/check_video_encoding.py
+
 config=$1
 shift
 PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl \

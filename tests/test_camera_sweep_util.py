@@ -3,9 +3,11 @@
 Run from the repo root: conda run -n match python -m pytest tests/test_camera_sweep_util.py
 """
 import json
+import os
 import subprocess
 
 import numpy as np
+import pytest
 import torch
 from PIL import Image
 
@@ -92,3 +94,18 @@ def test_frames_to_video_can_encode_a_widely_playable_pixel_format(tmp_path):
     assert stream['pix_fmt'] == 'yuv420p'
     assert stream['nb_read_frames'] == '7'
 
+
+
+def test_a_failed_encoding_raises_with_ffmpegs_own_message_and_keeps_the_frames(tmp_path, monkeypatch):
+    # #79: on a Hopper GPU node ffmpeg failed, and the job log showed only 'ffmpeg error (see stderr output for detail)'
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    (fake_bin / 'ffmpeg').write_text('#!/bin/sh\necho "Unknown encoder libx264" >&2\nexit 1\n')
+    (fake_bin / 'ffmpeg').chmod(0o755)
+    monkeypatch.setenv('PATH', f'{fake_bin}:{os.environ["PATH"]}')
+    frames_dir = tmp_path / 'frames'
+    _write_frames(frames_dir)
+
+    with pytest.raises(RuntimeError, match='Unknown encoder libx264'):
+        camera_sweep_util.frames_to_video(frames_dir, tmp_path / 'video.mp4', fps=10)
+    assert len(list(frames_dir.glob('*.jpg'))) == 7
