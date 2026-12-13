@@ -20,7 +20,7 @@
 #SBATCH --qos=gpu
 #SBATCH --gres=gpu:A100.80gb:2
 #SBATCH --cpus-per-task=16        # per GPU: the training process, NUM_WORKERS training and 1 worker per validation set
-#SBATCH --mem=128G                # a run on 2 GPUs peaked at 81.5 GB (check job 4357202); two runs fit one node
+#SBATCH --mem=240G                # 128G ran out at a full run's first validation (4357963); two runs fit one node
 #SBATCH --time=5-00:00:00
 
 # The env name as activate's one argument: sourced without one, it would see this script's arguments and refuse them.

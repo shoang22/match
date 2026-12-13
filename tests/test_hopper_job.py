@@ -304,7 +304,7 @@ def test_each_cells_full_run_trains_its_config_on_the_training_jobs_resources_fo
 
   for k in ('--partition', '--qos', '--gres', '--cpus-per-task', '--mem', '--time'):
     assert options[k] == run_options[k], k
-  assert (options['--gres'], options['--mem'], options['--time']) == ('gpu:A100.80gb:2', '128G', '5-00:00:00')
+  assert (options['--gres'], options['--mem'], options['--time']) == ('gpu:A100.80gb:2', '240G', '5-00:00:00')
   assert full_run(run_job, tmp_path, cell)[0] == config
 
 

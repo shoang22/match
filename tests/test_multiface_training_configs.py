@@ -291,6 +291,9 @@ def test_one_hopper_job_trains_the_hopper_fine_tune_on_two_of_the_cards_its_clip
 # counts the pages the workers share with their training process once per process. A100.80gb nodes have 488 GiB for
 # their 4 cards.
 HOST_PEAK_2GPU_GIB = 81.5
+# The first full run (4357963, temporal cell) was killed for host memory at 128G: after 250 steps (5 h), in its first
+# validation pass (5 clips per set per GPU, against the check's 1).
+HOST_OOM_FULL_RUN_GIB = 128
 A100_80GB_NODE_GIB, A100_80GB_PER_NODE = 488, 4
 
 
@@ -304,9 +307,9 @@ def test_one_hopper_job_asks_for_the_host_memory_a_run_was_measured_to_use_with_
   mem = sbatch_options(HOPPER_JOB)['--mem']
 
   assert mem.endswith('G')
-  # headroom for a 5-day run's workers touching more of the training process's pages than 8 steps did, but no
-  # request so large that it keeps a job from starting
-  assert HOST_HEADROOM * HOST_PEAK_2GPU_GIB <= int(mem[:-1]) <= 2 * HOST_PEAK_2GPU_GIB
+  # more than the 8-step check's peak, and more than a full run was killed at
+  assert HOST_HEADROOM * HOST_PEAK_2GPU_GIB <= int(mem[:-1])
+  assert int(mem[:-1]) > HOST_OOM_FULL_RUN_GIB
   # two runs of 2 GPUs share a node of 4
   assert (A100_80GB_PER_NODE // GPUS_PER_RUN) * int(mem[:-1]) <= A100_80GB_NODE_GIB
 

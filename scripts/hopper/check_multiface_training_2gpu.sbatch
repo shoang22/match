@@ -18,7 +18,7 @@
 #SBATCH --qos=gpu
 #SBATCH --gres=gpu:A100.80gb:2
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=128G
+#SBATCH --mem=240G
 #SBATCH --time=02:00:00
 set -o pipefail
 
