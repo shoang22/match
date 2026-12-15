@@ -24,7 +24,10 @@ Hopper over $SCRATCH/match/data:
 """
 import argparse
 import collections
+import contextlib
 import csv
+import functools
+import importlib.util
 import io
 import logging
 import os
@@ -35,16 +38,10 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
 
-RELEASE_ROOT = 'https://fb-baas-f32eacb9-8abb-11eb-b2b8-4857dd089e15.s3.amazonaws.com/MugsyDataRelease/v0.0/identities'
-# The release's subjects, as in scripts/data/download_multiface.py
-SUBJECTS = [
-    '002645310', '002643814', '002539136', '7889059', '002757580', '2183941', '5372021', '8870559', '6674443',
-    '5067077', '002914589', '6795937', '002421669',
-]
 _ARCHIVE = re.compile(r'^(?P<prefix>[a-z_0-9]+)--(?P<take>.+?)(?:_cam(?P<camera>\d+))?\.tar$')
 
 # Under --data: folders of capture folders laid out as the release, and the derived data's roots
@@ -85,6 +82,15 @@ def frame_steps(ids: List[int]) -> collections.Counter:
     return collections.Counter(b - a for a, b in zip(ids, ids[1:]))
 
 
+@functools.lru_cache(maxsize=None)
+def sibling(name: str):
+    """A script of scripts/data as a module. Release mode only, since local mode runs piped to Hopper without them."""
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def release_takes(subject: str, listing: Dict[str, int], frame_list: str, krt: str) -> List[dict]:
     """One row per take of a subject: from its index listing (archive name -> bytes), frame_list.txt and KRT."""
     frames = parse_frame_list(frame_list)
@@ -98,6 +104,7 @@ def release_takes(subject: str, listing: Dict[str, int], frame_list: str, krt: s
     for take in sorted(set(frames) | set(archives)):
         ids = frames.get(take, [])
         steps = frame_steps(ids)
+        step = steps.most_common(1)[0][0] if steps else None
         images = archives[take].get('images', {})
         split = [camera for camera in images if camera is not None]
         rows.append(dict(
@@ -108,8 +115,10 @@ def release_takes(subject: str, listing: Dict[str, int], frame_list: str, krt: s
             frames=len(ids),
             first_frame=ids[0] if ids else '',
             last_frame=ids[-1] if ids else '',
-            frame_step=steps.most_common(1)[0][0] if steps else '',
-            other_steps=' '.join(f'{step}x{n}' for step, n in sorted(steps.items()) if step != steps.most_common(1)[0][0]),
+            frame_step=step or '',
+            other_steps=' '.join(f'{s}x{n}' for s, n in sorted(steps.items()) if s != step),
+            # at 90 fps, a take that releases every third frame spans this many captured frames
+            captured_frames_90fps=ids[-1] - ids[0] + 1 if step == 3 else '',
             images=('per camera' if split else 'one archive') if images else 'none',
             image_cameras=len(split) if split else '',
             image_camera_ids=' '.join(sorted(split)),
@@ -160,28 +169,30 @@ def read_metadata(tar_bytes: bytes) -> Dict[str, str]:
 
 def scan_archive_cameras(url: str) -> Dict[str, int]:
     """camera -> images, from the tar headers of a release image archive (range requests, no image data)."""
-    sys.path.insert(0, str(Path(__file__).parent))
-    from multiface_black_images import HttpRangeReader  # noqa: E402  (needs numpy and PIL, only for this)
     counts = collections.Counter()
-    with HttpRangeReader(url) as reader, tarfile.open(fileobj=reader, mode='r:') as tar:
+    # multiface_black_images needs numpy and PIL, so only a scan loads it
+    reader = sibling('multiface_black_images').HttpRangeReader(url)
+    with reader, tarfile.open(fileobj=reader, mode='r:') as tar:
         for member in tar:
             if member.isfile() and member.name.endswith('.png'):
                 counts[member.name.split('/')[-2]] += 1
     return dict(counts)
 
 
-def release_inventory(cache: Path, scan_whole: int, threads: int = 13) -> List[dict]:
+def release_inventory(cache: Path, scan_whole: int) -> List[dict]:
     """Rows of every subject's takes (release_takes). Per subject and take kind, the scan_whole smallest takes whose
     images come in one archive get their cameras from the archive's tar headers."""
-    with ThreadPoolExecutor(threads) as pool:
-        per_subject = list(pool.map(lambda subject: release_subject(cache, subject, scan_whole), SUBJECTS))
+    subjects = sibling('download_multiface').SUBJECTS
+    with ThreadPoolExecutor(len(subjects)) as pool:
+        per_subject = list(pool.map(lambda subject: release_subject(cache, subject, scan_whole), subjects))
     return [row for rows in per_subject for row in rows]
 
 
 def release_subject(cache: Path, subject: str, scan_whole: int) -> List[dict]:
     """A subject's rows of the release inventory; scan_whole as release_inventory's."""
-    html = cached(cache, f'{subject}/index.html', f'{RELEASE_ROOT}/{subject}/index.html').decode()
-    metadata = read_metadata(cached(cache, f'{subject}/metadata.tar', f'{RELEASE_ROOT}/{subject}/metadata.tar'))
+    url = functools.partial(sibling('download_multiface').subject_url, subject)
+    html = cached(cache, f'{subject}/index.html', url('index.html')).decode()
+    metadata = read_metadata(cached(cache, f'{subject}/metadata.tar', url('metadata.tar')))
     listing = list_archives(html)
     rows = release_takes(subject, listing, metadata['frame_list.txt'], metadata['KRT'])
     # the scanned takes are the smallest one-archive image takes of each kind, so a scan stays a few minutes
@@ -192,7 +203,7 @@ def release_subject(cache: Path, subject: str, scan_whole: int) -> List[dict]:
         for row in kind_rows[:scan_whole]:
             name = f'images--{row["take"]}.tar'
             logging.info(f'{subject}/{name}: reading tar headers')
-            counts = scan_archive_cameras(f'{RELEASE_ROOT}/{subject}/{name}')
+            counts = scan_archive_cameras(url(name))
             row['image_cameras'] = len(counts)
             row['image_camera_ids'] = ' '.join(sorted(counts))
             row['scanned_frames_per_camera'] = f'{min(counts.values())}-{max(counts.values())}' if counts else ''
@@ -219,8 +230,18 @@ def _per_camera_frames(root: str) -> Dict[str, int]:
     return {camera: _count(os.path.join(root, camera), '.png') for camera in _subdirs(root)}
 
 
-def local_takes(capture: str, mask_roots: Iterable[str] = (), segmentation_roots: Iterable[str] = (),
-                tempeh_root: Optional[str] = None) -> List[dict]:
+def _fullest_root(roots: Iterable[str], folder: str, take: str) -> Dict[str, int]:
+    """camera -> frames, of the root holding the most of a take's frames: <root>/<capture folder>/<take>/<camera>/"""
+    best = {}
+    for root in roots:
+        found = _per_camera_frames(os.path.join(root, folder, take))
+        if sum(found.values()) > sum(best.values()):
+            best = found
+    return best
+
+
+def local_takes(capture: str, mask_roots: Iterable[str], segmentation_roots: Iterable[str],
+                tempeh_root: str) -> List[dict]:
     """One row per take found under a capture folder (<root>/m--<date>--<time>--<subject>--GHS): its images per camera,
     its tracked meshes, and the masks, segmentations and TEMPEH predictions made for it."""
     folder = os.path.basename(capture.rstrip('/'))
@@ -231,19 +252,10 @@ def local_takes(capture: str, mask_roots: Iterable[str] = (), segmentation_roots
     rows = []
     for take in sorted(takes):
         images = _per_camera_frames(os.path.join(capture, 'images', take))
-
-        def derived(roots):
-            best = {}
-            for root in roots:
-                found = _per_camera_frames(os.path.join(root, folder, take))
-                if sum(found.values()) > sum(best.values()):
-                    best = found
-            return best
-
-        masks, segmentations = derived(mask_roots), derived(segmentation_roots)
-        tempeh = (sum(1 for frame in _subdirs(os.path.join(tempeh_root, subject, take))
-                      if os.path.exists(os.path.join(tempeh_root, subject, take, frame, 'verts.npy')))
-                  if tempeh_root else 0)
+        masks = _fullest_root(mask_roots, folder, take)
+        segmentations = _fullest_root(segmentation_roots, folder, take)
+        tempeh = sum(1 for frame in _subdirs(os.path.join(tempeh_root, subject, take))
+                     if os.path.exists(os.path.join(tempeh_root, subject, take, frame, 'verts.npy')))
         rows.append(dict(
             subject=subject,
             take=take,
@@ -281,13 +293,9 @@ def local_inventory(data: str) -> List[dict]:
 def write_csv(rows: List[dict], out: str):
     """rows to a CSV file, or to stdout if out is '-'"""
     fields = list(dict.fromkeys(key for row in rows for key in row))
-    if out == '-':
-        writer = csv.DictWriter(sys.stdout, fields)
-        writer.writeheader()
-        writer.writerows(rows)
-        return
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    with open(out, 'w', newline='') as f:
+    if out != '-':
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+    with (contextlib.nullcontext(sys.stdout) if out == '-' else open(out, 'w', newline='')) as f:
         writer = csv.DictWriter(f, fields)
         writer.writeheader()
         writer.writerows(rows)
