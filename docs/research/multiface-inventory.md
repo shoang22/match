@@ -60,6 +60,8 @@ In all, 1,934 takes and about 51 TB: images 40 TB, unwrapped textures 10 TB, and
 
 ## 2. What we have
 
+Training and evaluation runs read Hopper's copy. The local copy is for proof-of-concept and test runs on the 4090, such as the canonical-appearance probe (#95).
+
 ### Hopper: `$SCRATCH/match/data`
 
 | Folder | Size (GiB) | Holds |
@@ -99,11 +101,14 @@ The canonical-appearance probe (#95) can run on any of them without a download.
 
 ## 3. What is still to download
 
-Nothing is needed for #95 on the evaluation take. For the evaluation protocol:
+Downloads for training and evaluation go to Hopper's `$SCRATCH/match/data`, with `scripts/data/download_multiface.py` in a CPU job array, one task per subject. Compute nodes reach the release, and such an array fetched the whole 244 GB subset in 15 minutes. The release served about 10 MB/s locally, so a large download takes hours there.
 
-- **More held-out cameras.** The subset's 3 held-out cameras are all that is on disk. A 40-camera subject has 19 to 25 more and a 150-camera subject about 130 more, all in the release. One more camera for one sentence costs 260 to 480 MB of images (per-subject medians). Each added image then needs its Sapiens mask and segmentation (about 3 hours on the 4090 for the subset's 76k images), and TEMPEH UV maps if the camera is also an input. One camera across a held-out subject's 2 subset sentences is under 1 GB. All remaining cameras of the 3 held-out subjects' 6 subset sentences come to 49 GB for 8870559 and 5372021 (25 cameras each) and 78 GB for 002645310 (132 cameras).
+Nothing is needed for #95 on the evaluation take, which is fully on disk locally. For the evaluation protocol and training:
+
+- **More held-out cameras.** The subset has 3 held-out cameras per subject. A 40-camera subject has 19 to 25 more in the release and a 150-camera subject about 130 more. One more camera for one sentence costs 260 to 480 MB of images (per-subject medians), so one camera across a held-out subject's 2 subset sentences is under 1 GB. All remaining cameras of the 3 held-out subjects' 6 subset sentences come to 49 GB for 8870559 and 5372021 (25 cameras each) and 78 GB for 002645310 (132 cameras).
+- **Their masks and segmentations.** Each added image needs a Sapiens mask and segmentation, plus TEMPEH UV maps if the camera is also an input. No Hopper job makes these. The subset's were made on the 4090 (about 3 hours for its 76k images) and uploaded with `scripts/hopper/upload_multiface.sh`. New cameras need either the same round trip, which means downloading their images locally too, or a Sapiens job on Hopper, which needs the `sapiens_lite` environment and the Goliath segmentation checkpoint there.
 - **More takes.** Only sentences are in the subset. On the 40-camera rig, most expressions and gaze takes come as one archive with all cameras inside, so they can't be fetched per camera (median 6.7 GB per expression and 2.3 GB per gaze take). The 150-camera rig's expression and gaze takes are split per camera but long (up to 1,542 frames). Their frame rate is unresolved, so check it before using one as a 30 fps take.
-- **Local images.** Restoring the deleted local images of a subject is a rerun of `download_multiface.py`, after deleting the stale markers above. Hopper already has all of them.
+- **Local images, for test runs only.** Hopper has all of the subset's images. To restore a subject's deleted local images for a test run, delete its stale markers (section 2) and rerun `download_multiface.py`.
 
 ## 4. Open points
 
