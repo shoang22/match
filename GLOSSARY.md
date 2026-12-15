@@ -43,3 +43,17 @@ RAFT's own error, the part of an end-point error that is flow noise, not sliding
 **Agreeing cameras**:
 For one texel and frame pair, the input cameras whose flow its triangulated 3D motion was solved from: cameras that see the texel (its depth agrees with a depth render of the model), whose flow passes the reliability mask at its pixel, and that outlier rejection kept. With fewer than 3 the texel's 3D motion is not recovered (zero confidence).
 _Avoid_: inlier cameras (in prose; `inliers` in code)
+
+## 4D
+
+**Replay**:
+Rendering a captured sequence from novel viewpoints, reproducing only what was captured.
+_Avoid_: animation, reenactment (those drive expressions that were never captured)
+
+**Canonical texture**:
+One Gaussian texture for a whole captured sequence, holding the attributes that do not change over it; per-frame geometry moves its Gaussians in each frame.
+_Avoid_: template texture, reference texture
+
+**Persistent Gaussian**:
+A Gaussian whose identity and time-independent attributes hold across a sequence, so only its per-frame geometry changes. Each texel of a **canonical texture** is one. A per-frame MATCH texel is not: every one of its attributes is predicted afresh each frame.
+_Avoid_: tracked Gaussian
