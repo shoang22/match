@@ -1,0 +1,12 @@
+# PYTHONPATH=$(pwd):$PYFVVDP PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output python scripts/match/probe_canonical_appearance.py --gin_configs configs/match/probe_canonical_appearance_multiface_002914589_SEN_boy_youre_stirrin_early.gin
+# Canonical-appearance probe (#95) on Multiface subject 002914589's SEN_boy_youre_stirrin_early_a_sleepy_voice_said: as
+# configs/match/probe_canonical_appearance_multiface_SEN_a_good_morrow.gin (rerun steps there), with the take and the
+# held-out cameras of configs/match/eval_sequence_multiface_002914589_SEN_boy_youre_stirrin_early.gin.
+
+include 'configs/match/probe_canonical_appearance_multiface_SEN_a_good_morrow.gin'
+NAME = 'probe_canonical_appearance-multiface-002914589_SEN_boy_youre_stirrin_early'
+OUT_DIR = 'experiments/match/probe_canonical_appearance/multiface_002914589_SEN_boy_youre_stirrin_early'
+SUBJECT = '002914589'
+SEGMENT = 'SEN_boy_youre_stirrin_early_a_sleepy_voice_said'
+HELDOUT_CAMERA_IDS = ['400016', '400013', '400042']
+HELDOUT_CAMERA_ANGLES = [[15.8, 11.3], [-6.2, 11.5], [58.6, -0.6]]

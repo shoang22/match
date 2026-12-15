@@ -1,0 +1,14 @@
+# PYTHONPATH=$(pwd):$PYFVVDP PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output python scripts/match/probe_canonical_appearance.py --gin_configs configs/match/probe_canonical_appearance_multiface_5372021_SEN_a_good_morrow.gin
+# Canonical-appearance probe (#95) on Multiface subject 5372021's SEN_a_good_morrow_to_you_my_boy: as
+# configs/match/probe_canonical_appearance_multiface_SEN_a_good_morrow.gin (rerun steps there), with the take and the
+# held-out cameras of configs/match/eval_sequence_multiface_5372021_SEN_a_good_morrow.gin.
+
+include 'configs/match/probe_canonical_appearance_multiface_SEN_a_good_morrow.gin'
+NAME = 'probe_canonical_appearance-multiface-5372021_SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/probe_canonical_appearance/multiface_5372021_SEN_a_good_morrow'
+SUBJECT = '5372021'
+SEGMENT = 'SEN_a_good_morrow_to_you_my_boy'
+HELDOUT_CAMERA_IDS = ['400016', '400028', '400042']
+HELDOUT_CAMERA_ANGLES = [[17.0, 11.2], [-36.4, 10.8], [60.1, -1.0]]
+# Locally this take's images sit in their own root (#84's texture-filter sweep downloaded them there).
+MULTIFACE_ROOT = 'data/multiface_ticket84'
