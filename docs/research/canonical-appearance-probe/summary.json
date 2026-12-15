@@ -1,0 +1,1715 @@
+{
+ "model": {
+  "path": "assets/pretrained_models/match/uv_res_1024",
+  "checkpoint": "860000"
+ },
+ "subject": "8870559",
+ "segments": [
+  "SEN_a_good_morrow_to_you_my_boy"
+ ],
+ "heldout_cameras": [
+  "400016",
+  "400028",
+  "400042"
+ ],
+ "fps": 30.0,
+ "protocol": {
+  "variants": {
+   "per_frame": [],
+   "rgb": [
+    "rgb"
+   ],
+   "opacity": [
+    "opacity"
+   ],
+   "scale": [
+    "scale"
+   ],
+   "all": [
+    "rgb",
+    "opacity",
+    "scale"
+   ]
+  },
+  "kept_per_frame": [
+   "xyz",
+   "rotation"
+  ],
+  "take_mean": "arithmetic mean per texel and channel of the activated attribute over every frame",
+  "regions": {
+   "overall": "the foreground mask (the sequence evaluation masked scores)",
+   "covered": "the foreground pixels the per-frame render covers (alpha >= 0.5)",
+   "mouth_interior": "vertex group 'mouth': the inner lip line and the faces spanning the mouth opening",
+   "eye_openings": "vertex group 'eyes': the faces spanning the eye openings",
+   "eyelids": "left_eye_region and right_eye_region of vertex_masks2_ava.npz minus the eye openings: skin within ~11 mm of the eye opening",
+   "other_skin": "vertex group 'fitting_region_skin' minus the eyelids (lips included)"
+  },
+  "region_weight_min": 0.5,
+  "alpha_min": 0.5,
+  "min_region_pixels": 50,
+  "region_pixels_from": "the per-frame render, the same pixels for every variant",
+  "masked_scores": "SSIM and LPIPS maps over the foreground (background painted black), averaged over the region; PSNR from the MSE over the region",
+  "frames_with_blank_inputs": [
+   "050148",
+   "050151",
+   "050154"
+  ]
+ },
+ "summary": {
+  "per_frame": {
+   "overall": {
+    "psnr": 13.85516215469133,
+    "delta_psnr": 0.0,
+    "ssim": 0.6408169061187806,
+    "delta_ssim": 0.0,
+    "lpips_vgg": 0.32722351294222884,
+    "delta_lpips_vgg": 0.0,
+    "lpips_alex": 0.23274507020224078,
+    "delta_lpips_alex": 0.0,
+    "n_views": 369
+   },
+   "covered": {
+    "psnr": 23.32341123079543,
+    "delta_psnr": 0.0,
+    "ssim": 0.6770684903230124,
+    "delta_ssim": 0.0,
+    "lpips_vgg": 0.3123696111243592,
+    "delta_lpips_vgg": 0.0,
+    "lpips_alex": 0.209904992725791,
+    "delta_lpips_alex": 0.0,
+    "n_views": 369
+   },
+   "mouth_interior": {
+    "psnr": 26.210726800003673,
+    "delta_psnr": 0.0,
+    "ssim": 0.7785377964417786,
+    "delta_ssim": 0.0,
+    "lpips_vgg": 0.16993386675994893,
+    "delta_lpips_vgg": 0.0,
+    "lpips_alex": 0.10577949752329488,
+    "delta_lpips_alex": 0.0,
+    "n_views": 369
+   },
+   "eye_openings": {
+    "psnr": 22.114070137018757,
+    "delta_psnr": 0.0,
+    "ssim": 0.5126599046757551,
+    "delta_ssim": 0.0,
+    "lpips_vgg": 0.2608422382979535,
+    "delta_lpips_vgg": 0.0,
+    "lpips_alex": 0.12080849184172586,
+    "delta_lpips_alex": 0.0,
+    "n_views": 369
+   },
+   "eyelids": {
+    "psnr": 26.26693545964352,
+    "delta_psnr": 0.0,
+    "ssim": 0.7306945856993761,
+    "delta_ssim": 0.0,
+    "lpips_vgg": 0.22252883776255095,
+    "delta_lpips_vgg": 0.0,
+    "lpips_alex": 0.11370881190548744,
+    "delta_lpips_alex": 0.0,
+    "n_views": 369
+   },
+   "other_skin": {
+    "psnr": 27.827366251286453,
+    "delta_psnr": 0.0,
+    "ssim": 0.7449823110730345,
+    "delta_ssim": 0.0,
+    "lpips_vgg": 0.2734375894877323,
+    "delta_lpips_vgg": 0.0,
+    "lpips_alex": 0.1484561640072644,
+    "delta_lpips_alex": 0.0,
+    "n_views": 369
+   }
+  },
+  "rgb": {
+   "overall": {
+    "psnr": 13.830041161720668,
+    "delta_psnr": -0.02512099297066045,
+    "ssim": 0.6405768772450889,
+    "delta_ssim": -0.0002400288736917139,
+    "lpips_vgg": 0.33534455614361336,
+    "delta_lpips_vgg": 0.008121043201384506,
+    "lpips_alex": 0.24673282720532197,
+    "delta_lpips_alex": 0.0139877570030812,
+    "n_views": 369
+   },
+   "covered": {
+    "psnr": 23.182048106258154,
+    "delta_psnr": -0.14136312453727412,
+    "ssim": 0.6768028018920402,
+    "delta_ssim": -0.00026568843097221563,
+    "lpips_vgg": 0.3210469175806537,
+    "delta_lpips_vgg": 0.008677306456294486,
+    "lpips_alex": 0.22483373613053867,
+    "delta_lpips_alex": 0.01492874340474767,
+    "n_views": 369
+   },
+   "mouth_interior": {
+    "psnr": 21.64196631449671,
+    "delta_psnr": -4.568760485506962,
+    "ssim": 0.6650877791207012,
+    "delta_ssim": -0.11345001732107747,
+    "lpips_vgg": 0.2404038414237945,
+    "delta_lpips_vgg": 0.07046997466384557,
+    "lpips_alex": 0.19834399233423275,
+    "delta_lpips_alex": 0.09256449481093787,
+    "n_views": 369
+   },
+   "eye_openings": {
+    "psnr": 20.33224852104497,
+    "delta_psnr": -1.7818216159737854,
+    "ssim": 0.4134149076896631,
+    "delta_ssim": -0.09924499698609195,
+    "lpips_vgg": 0.30312789677765956,
+    "delta_lpips_vgg": 0.042285658479706056,
+    "lpips_alex": 0.14161381398032352,
+    "delta_lpips_alex": 0.02080532213859765,
+    "n_views": 369
+   },
+   "eyelids": {
+    "psnr": 25.626792965865718,
+    "delta_psnr": -0.6401424937778049,
+    "ssim": 0.7191059694380618,
+    "delta_ssim": -0.011588616261314248,
+    "lpips_vgg": 0.23872278404591207,
+    "delta_lpips_vgg": 0.01619394628336113,
+    "lpips_alex": 0.13665167694573158,
+    "delta_lpips_alex": 0.022942865040244127,
+    "n_views": 369
+   },
+   "other_skin": {
+    "psnr": 27.6905138641192,
+    "delta_psnr": -0.13685238716725087,
+    "ssim": 0.7446527208093059,
+    "delta_ssim": -0.00032959026372852686,
+    "lpips_vgg": 0.28550177126072934,
+    "delta_lpips_vgg": 0.012064181772997062,
+    "lpips_alex": 0.16528209801611862,
+    "delta_lpips_alex": 0.016825934008854192,
+    "n_views": 369
+   }
+  },
+  "opacity": {
+   "overall": {
+    "psnr": 13.749579065214327,
+    "delta_psnr": -0.10558308947700148,
+    "ssim": 0.6397127190902627,
+    "delta_ssim": -0.0011041870285178911,
+    "lpips_vgg": 0.3286313389536488,
+    "delta_lpips_vgg": 0.0014078260114199423,
+    "lpips_alex": 0.2346120464607952,
+    "delta_lpips_alex": 0.0018669762585544329,
+    "n_views": 369
+   },
+   "covered": {
+    "psnr": 22.92651256248557,
+    "delta_psnr": -0.3968986683098604,
+    "ssim": 0.6758272580014981,
+    "delta_ssim": -0.0012412323215143467,
+    "lpips_vgg": 0.3138856474300064,
+    "delta_lpips_vgg": 0.0015160363056472323,
+    "lpips_alex": 0.2119164524201132,
+    "delta_lpips_alex": 0.002011459694322209,
+    "n_views": 369
+   },
+   "mouth_interior": {
+    "psnr": 25.659538362084366,
+    "delta_psnr": -0.5511884379193066,
+    "ssim": 0.749654206399349,
+    "delta_ssim": -0.028883590042429564,
+    "lpips_vgg": 0.19622718023898478,
+    "delta_lpips_vgg": 0.02629331347903585,
+    "lpips_alex": 0.12404469188635911,
+    "delta_lpips_alex": 0.018265194363064237,
+    "n_views": 369
+   },
+   "eye_openings": {
+    "psnr": 22.167937500366996,
+    "delta_psnr": 0.053867363348239806,
+    "ssim": 0.5100268322600905,
+    "delta_ssim": -0.00263307241566459,
+    "lpips_vgg": 0.2644777439716386,
+    "delta_lpips_vgg": 0.003635505673685048,
+    "lpips_alex": 0.12229064493604146,
+    "delta_lpips_alex": 0.0014821530943155935,
+    "n_views": 369
+   },
+   "eyelids": {
+    "psnr": 26.289960569159447,
+    "delta_psnr": 0.023025109515926703,
+    "ssim": 0.7306414876526933,
+    "delta_ssim": -5.309804668271445e-05,
+    "lpips_vgg": 0.22466382642748556,
+    "delta_lpips_vgg": 0.0021349886649346286,
+    "lpips_alex": 0.11651576391161296,
+    "delta_lpips_alex": 0.0028069520061255147,
+    "n_views": 369
+   },
+   "other_skin": {
+    "psnr": 27.820340365898318,
+    "delta_psnr": -0.007025885388133972,
+    "ssim": 0.7449530531074297,
+    "delta_ssim": -2.9257965604787275e-05,
+    "lpips_vgg": 0.27466910621176566,
+    "delta_lpips_vgg": 0.0012315167240334074,
+    "lpips_alex": 0.14982081109753792,
+    "delta_lpips_alex": 0.001364647090273498,
+    "n_views": 369
+   }
+  },
+  "scale": {
+   "overall": {
+    "psnr": 13.68544353702204,
+    "delta_psnr": -0.16971861766928903,
+    "ssim": 0.639181554802065,
+    "delta_ssim": -0.0016353513167156437,
+    "lpips_vgg": 0.32836220241820585,
+    "delta_lpips_vgg": 0.0011386894759770009,
+    "lpips_alex": 0.2346540433039187,
+    "delta_lpips_alex": 0.0019089731016779334,
+    "n_views": 369
+   },
+   "covered": {
+    "psnr": 22.788384167482537,
+    "delta_psnr": -0.5350270633128923,
+    "ssim": 0.675201829694474,
+    "delta_ssim": -0.0018666606285384676,
+    "lpips_vgg": 0.3135215581917181,
+    "delta_lpips_vgg": 0.0011519470673589526,
+    "lpips_alex": 0.21194957733800418,
+    "delta_lpips_alex": 0.0020445846122131763,
+    "n_views": 369
+   },
+   "mouth_interior": {
+    "psnr": 26.460156873635807,
+    "delta_psnr": 0.24943007363213432,
+    "ssim": 0.7685750000845126,
+    "delta_ssim": -0.009962796357265978,
+    "lpips_vgg": 0.1802457764260168,
+    "delta_lpips_vgg": 0.010311909666067863,
+    "lpips_alex": 0.11153628390413636,
+    "delta_lpips_alex": 0.00575678638084148,
+    "n_views": 369
+   },
+   "eye_openings": {
+    "psnr": 22.13681263652274,
+    "delta_psnr": 0.022742499503985977,
+    "ssim": 0.5121224818190908,
+    "delta_ssim": -0.0005374228566642699,
+    "lpips_vgg": 0.2617860601604146,
+    "delta_lpips_vgg": 0.0009438218624611211,
+    "lpips_alex": 0.12068873778147103,
+    "delta_lpips_alex": -0.00011975406025483356,
+    "n_views": 369
+   },
+   "eyelids": {
+    "psnr": 26.29257930326591,
+    "delta_psnr": 0.025643843622388557,
+    "ssim": 0.7308224794987418,
+    "delta_ssim": 0.0001278937993656975,
+    "lpips_vgg": 0.22317192144187162,
+    "delta_lpips_vgg": 0.0006430836793206895,
+    "lpips_alex": 0.11424674233043097,
+    "delta_lpips_alex": 0.0005379304249435259,
+    "n_views": 369
+   },
+   "other_skin": {
+    "psnr": 27.820526409924515,
+    "delta_psnr": -0.0068398413619374845,
+    "ssim": 0.7447554530490058,
+    "delta_ssim": -0.00022685802402858164,
+    "lpips_vgg": 0.273986872214935,
+    "delta_lpips_vgg": 0.0005492827272027489,
+    "lpips_alex": 0.14925673587858515,
+    "delta_lpips_alex": 0.0008005718713207297,
+    "n_views": 369
+   }
+  },
+  "all": {
+   "overall": {
+    "psnr": 13.71567821115013,
+    "delta_psnr": -0.13948394354119856,
+    "ssim": 0.6392856497105545,
+    "delta_ssim": -0.0015312564082261993,
+    "lpips_vgg": 0.3370258107902558,
+    "delta_lpips_vgg": 0.009802297848026926,
+    "lpips_alex": 0.2495956309038772,
+    "delta_lpips_alex": 0.01685056070163644,
+    "n_views": 369
+   },
+   "covered": {
+    "psnr": 22.616458181443253,
+    "delta_psnr": -0.7069530493521755,
+    "ssim": 0.6753000308504595,
+    "delta_ssim": -0.0017684594725528708,
+    "lpips_vgg": 0.32285429646329183,
+    "delta_lpips_vgg": 0.010484685338932648,
+    "lpips_alex": 0.22789994467726246,
+    "delta_lpips_alex": 0.01799495195147145,
+    "n_views": 369
+   },
+   "mouth_interior": {
+    "psnr": 22.253917701199125,
+    "delta_psnr": -3.956809098804546,
+    "ssim": 0.6385196823737809,
+    "delta_ssim": -0.14001811406799772,
+    "lpips_vgg": 0.2793594929099406,
+    "delta_lpips_vgg": 0.10942562614999167,
+    "lpips_alex": 0.2206893694917684,
+    "delta_lpips_alex": 0.11490987196847352,
+    "n_views": 369
+   },
+   "eye_openings": {
+    "psnr": 19.997994421620355,
+    "delta_psnr": -2.116075715398401,
+    "ssim": 0.39268490874024264,
+    "delta_ssim": -0.11997499593551243,
+    "lpips_vgg": 0.3101021397889145,
+    "delta_lpips_vgg": 0.04925990149096099,
+    "lpips_alex": 0.14525463882339032,
+    "delta_lpips_alex": 0.024446146981664467,
+    "n_views": 369
+   },
+   "eyelids": {
+    "psnr": 25.685640563809773,
+    "delta_psnr": -0.5812948958337468,
+    "ssim": 0.719570760642933,
+    "delta_ssim": -0.011123825056443047,
+    "lpips_vgg": 0.24080137654048642,
+    "delta_lpips_vgg": 0.01827253877793547,
+    "lpips_alex": 0.14056167022645635,
+    "delta_lpips_alex": 0.026852858320968908,
+    "n_views": 369
+   },
+   "other_skin": {
+    "psnr": 27.676958688875523,
+    "delta_psnr": -0.15040756241092837,
+    "ssim": 0.7447021658504559,
+    "delta_ssim": -0.00028014522257859144,
+    "lpips_vgg": 0.28742750267672346,
+    "delta_lpips_vgg": 0.013989913188991185,
+    "lpips_alex": 0.16731036004173724,
+    "delta_lpips_alex": 0.01885419603447281,
+    "n_views": 369
+   }
+  }
+ },
+ "summary_per_camera": {
+  "400016": {
+   "per_frame": {
+    "overall": {
+     "psnr": 13.885497068001971,
+     "delta_psnr": 0.0,
+     "ssim": 0.6688886716113827,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.2881682563603409,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.2124445082210913,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 24.834493737879807,
+     "delta_psnr": 0.0,
+     "ssim": 0.705060623525604,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.27155475621300984,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.19104882493251707,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 26.63650702654831,
+     "delta_psnr": 0.0,
+     "ssim": 0.7827789012978716,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.1677343307471857,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.08119302409572329,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 23.173937177270407,
+     "delta_psnr": 0.0,
+     "ssim": 0.5421849363218478,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.24121657316762257,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.08682487959541925,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.1366420838891,
+     "delta_psnr": 0.0,
+     "ssim": 0.7191282908121744,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.21003138074060765,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.09988379823725398,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 29.680347229407086,
+     "delta_psnr": 0.0,
+     "ssim": 0.7581886106390294,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.24368192098005031,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.14139112430374798,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    }
+   },
+   "rgb": {
+    "overall": {
+     "psnr": 13.870584790299578,
+     "delta_psnr": -0.01491227770239357,
+     "ssim": 0.6671187310684018,
+     "delta_ssim": -0.0017699405429809074,
+     "lpips_vgg": 0.2995307370414579,
+     "delta_lpips_vgg": 0.011362480681116989,
+     "lpips_alex": 0.23159173288481022,
+     "delta_lpips_alex": 0.019147224663718928,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 24.66092101926726,
+     "delta_psnr": -0.17357271861254683,
+     "ssim": 0.7031661761485464,
+     "delta_ssim": -0.0018944473770575794,
+     "lpips_vgg": 0.28369579761008906,
+     "delta_lpips_vgg": 0.01214104139707922,
+     "lpips_alex": 0.21145673423278621,
+     "delta_lpips_alex": 0.02040790930026915,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 21.78482664309866,
+     "delta_psnr": -4.851680383449647,
+     "ssim": 0.6746167831304597,
+     "delta_ssim": -0.10816211816741199,
+     "lpips_vgg": 0.23178785772827581,
+     "delta_lpips_vgg": 0.06405352698109014,
+     "lpips_alex": 0.17848627172349915,
+     "delta_lpips_alex": 0.09729324762777584,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 20.854612317511705,
+     "delta_psnr": -2.319324859758703,
+     "ssim": 0.43626731779517197,
+     "delta_ssim": -0.10591761852667583,
+     "lpips_vgg": 0.2911971118149719,
+     "delta_lpips_vgg": 0.04998053864734929,
+     "lpips_alex": 0.1099684226924811,
+     "delta_lpips_alex": 0.02314354309706184,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 25.384572327621584,
+     "delta_psnr": -0.7520697562675166,
+     "ssim": 0.702592879776063,
+     "delta_ssim": -0.016535411036111475,
+     "lpips_vgg": 0.23029663855951976,
+     "delta_lpips_vgg": 0.020265257818912103,
+     "lpips_alex": 0.12443689008553822,
+     "delta_lpips_alex": 0.024553091848284248,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 29.427273447920637,
+     "delta_psnr": -0.2530737814864492,
+     "ssim": 0.7565551996231079,
+     "delta_ssim": -0.001633411015921492,
+     "lpips_vgg": 0.25786236703880433,
+     "delta_lpips_vgg": 0.014180446058754029,
+     "lpips_alex": 0.16542275492253342,
+     "delta_lpips_alex": 0.024031630618785455,
+     "n_views": 123
+    }
+   },
+   "opacity": {
+    "overall": {
+     "psnr": 13.85749739360034,
+     "delta_psnr": -0.02799967440163217,
+     "ssim": 0.6681389532438139,
+     "delta_ssim": -0.0007497183675688457,
+     "lpips_vgg": 0.28996264546867306,
+     "delta_lpips_vgg": 0.001794389108332192,
+     "lpips_alex": 0.2139560638404474,
+     "delta_lpips_alex": 0.0015115556193561089,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 24.63376454221524,
+     "delta_psnr": -0.20072919566456865,
+     "ssim": 0.7042438780389181,
+     "delta_ssim": -0.0008167454866859001,
+     "lpips_vgg": 0.273447705478203,
+     "delta_lpips_vgg": 0.0018929492651931638,
+     "lpips_alex": 0.1926598352629964,
+     "delta_lpips_alex": 0.0016110103304793194,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 26.770734127944078,
+     "delta_psnr": 0.13422710139576982,
+     "ssim": 0.7640990202989035,
+     "delta_ssim": -0.01867988099896811,
+     "lpips_vgg": 0.1916329562664032,
+     "delta_lpips_vgg": 0.023898625519217516,
+     "lpips_alex": 0.0955757743762276,
+     "delta_lpips_alex": 0.014382750280504304,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 23.296852693325135,
+     "delta_psnr": 0.1229155160547272,
+     "ssim": 0.5397998179362072,
+     "delta_ssim": -0.002385118385640586,
+     "lpips_vgg": 0.24773723214137844,
+     "delta_lpips_vgg": 0.006520658973755875,
+     "lpips_alex": 0.08727056096966673,
+     "delta_lpips_alex": 0.00044568137424748117,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.219808105530777,
+     "delta_psnr": 0.08316602164167698,
+     "ssim": 0.7201480574724151,
+     "delta_ssim": 0.0010197666602406075,
+     "lpips_vgg": 0.21178273529541203,
+     "delta_lpips_vgg": 0.00175135455480436,
+     "lpips_alex": 0.10159090034118513,
+     "delta_lpips_alex": 0.0017071021039311478,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 29.675419466282293,
+     "delta_psnr": -0.004927763124791588,
+     "ssim": 0.7584838431055952,
+     "delta_ssim": 0.0002952324665658842,
+     "lpips_vgg": 0.2453112104317037,
+     "delta_lpips_vgg": 0.0016292894516533952,
+     "lpips_alex": 0.1431440689214846,
+     "delta_lpips_alex": 0.0017529446177366303,
+     "n_views": 123
+    }
+   },
+   "scale": {
+    "overall": {
+     "psnr": 13.848888282853414,
+     "delta_psnr": -0.03660878514855858,
+     "ssim": 0.6684489022425519,
+     "delta_ssim": -0.0004397693688307351,
+     "lpips_vgg": 0.28899611326737135,
+     "delta_lpips_vgg": 0.0008278569070304312,
+     "lpips_alex": 0.2137338338586373,
+     "delta_lpips_alex": 0.001289325637546012,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 24.64161273909778,
+     "delta_psnr": -0.19288099878202608,
+     "ssim": 0.7044726062596329,
+     "delta_ssim": -0.000588017265971114,
+     "lpips_vgg": 0.27241229477936657,
+     "delta_lpips_vgg": 0.000857538566356752,
+     "lpips_alex": 0.192453533411026,
+     "delta_lpips_alex": 0.001404708478508926,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 27.120379277361117,
+     "delta_psnr": 0.48387225081280966,
+     "ssim": 0.775094585690072,
+     "delta_ssim": -0.007684315607799747,
+     "lpips_vgg": 0.17929287727286175,
+     "delta_lpips_vgg": 0.011558546525676077,
+     "lpips_alex": 0.08813144602790111,
+     "delta_lpips_alex": 0.006938421932177815,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 23.234169037361454,
+     "delta_psnr": 0.06023186009104659,
+     "ssim": 0.543776466594479,
+     "delta_ssim": 0.0015915302726311413,
+     "lpips_vgg": 0.2416518319670747,
+     "delta_lpips_vgg": 0.0004352587994521226,
+     "lpips_alex": 0.08723296758120622,
+     "delta_lpips_alex": 0.0004080879857869652,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.174743446877333,
+     "delta_psnr": 0.03810136298823163,
+     "ssim": 0.7193955018268368,
+     "delta_ssim": 0.0002672110146623317,
+     "lpips_vgg": 0.21044973205260145,
+     "delta_lpips_vgg": 0.0004183513119937928,
+     "lpips_alex": 0.10097970777168506,
+     "delta_lpips_alex": 0.0010959095344310853,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 29.67321205914505,
+     "delta_psnr": -0.007135170262034346,
+     "ssim": 0.7582050494062222,
+     "delta_ssim": 1.6438767192809563e-05,
+     "lpips_vgg": 0.24418080676861895,
+     "delta_lpips_vgg": 0.0004988857885686363,
+     "lpips_alex": 0.14258137926822756,
+     "delta_lpips_alex": 0.001190254964479586,
+     "n_views": 123
+    }
+   },
+   "all": {
+    "overall": {
+     "psnr": 13.835157233525099,
+     "delta_psnr": -0.050339834476874123,
+     "ssim": 0.6662500457065862,
+     "delta_ssim": -0.002638625904796569,
+     "lpips_vgg": 0.30113317084506275,
+     "delta_lpips_vgg": 0.012964914484721859,
+     "lpips_alex": 0.2341501756412227,
+     "delta_lpips_alex": 0.021705667420131403,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 24.345042162794407,
+     "delta_psnr": -0.4894515750853996,
+     "ssim": 0.7022532268268306,
+     "delta_ssim": -0.0028073966987733918,
+     "lpips_vgg": 0.2854407659875668,
+     "delta_lpips_vgg": 0.013886009774556974,
+     "lpips_alex": 0.21419902460846474,
+     "delta_lpips_alex": 0.02315019967594767,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 22.510079126047895,
+     "delta_psnr": -4.126427900500413,
+     "ssim": 0.6617181659713993,
+     "delta_ssim": -0.12106073532647234,
+     "lpips_vgg": 0.26713805603302593,
+     "delta_lpips_vgg": 0.09940372528584022,
+     "lpips_alex": 0.20380743526346315,
+     "delta_lpips_alex": 0.12261441116773986,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 20.475124333932147,
+     "delta_psnr": -2.6988128433382608,
+     "ssim": 0.41739917407190896,
+     "delta_ssim": -0.12478576224993884,
+     "lpips_vgg": 0.29951993721287423,
+     "delta_lpips_vgg": 0.058303364045251674,
+     "lpips_alex": 0.11424795974318575,
+     "delta_lpips_alex": 0.027423080147766486,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 25.45183009248439,
+     "delta_psnr": -0.6848119914047117,
+     "ssim": 0.7030399243036906,
+     "delta_ssim": -0.016088366508483887,
+     "lpips_vgg": 0.2316650396924678,
+     "delta_lpips_vgg": 0.021633658951860132,
+     "lpips_alex": 0.12887932529778984,
+     "delta_lpips_alex": 0.028995527060535865,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 29.41254164145245,
+     "delta_psnr": -0.2678055879546375,
+     "ssim": 0.7564559593433287,
+     "delta_ssim": -0.0017326512957006935,
+     "lpips_vgg": 0.25998123777591114,
+     "delta_lpips_vgg": 0.016299316795860847,
+     "lpips_alex": 0.16848739448601638,
+     "delta_lpips_alex": 0.027096270182268407,
+     "n_views": 123
+    }
+   }
+  },
+  "400028": {
+   "per_frame": {
+    "overall": {
+     "psnr": 14.34911591250722,
+     "delta_psnr": 0.0,
+     "ssim": 0.6302745889842025,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.3281829245691377,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.23027648528416952,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 23.177699383681382,
+     "delta_psnr": 0.0,
+     "ssim": 0.6621255574187612,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.318783664606451,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.210874476447338,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 26.142617105468503,
+     "delta_psnr": 0.0,
+     "ssim": 0.7660536102163114,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.17258290201425552,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.08695734349813888,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 21.353720097037836,
+     "delta_psnr": 0.0,
+     "ssim": 0.5238984847456459,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.2715811346604572,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.16726196496709575,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 25.736124244162706,
+     "delta_psnr": 0.0,
+     "ssim": 0.7563460571009938,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.2355556645529057,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.132992536192987,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.959331907877107,
+     "delta_psnr": 0.0,
+     "ssim": 0.7417268064933095,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.28007211893554623,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.13733697470610703,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    }
+   },
+   "rgb": {
+    "overall": {
+     "psnr": 14.3068755351431,
+     "delta_psnr": -0.04224037736411986,
+     "ssim": 0.6308682759602865,
+     "delta_ssim": 0.0005936869760838951,
+     "lpips_vgg": 0.33583426063622884,
+     "delta_lpips_vgg": 0.007651336067091159,
+     "lpips_alex": 0.24138593879657064,
+     "delta_lpips_alex": 0.011109453512401116,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 23.028177846737993,
+     "delta_psnr": -0.14952153694338916,
+     "ssim": 0.6627450192846903,
+     "delta_ssim": 0.000619461865929084,
+     "lpips_vgg": 0.3268740906463406,
+     "delta_lpips_vgg": 0.008090426039889576,
+     "lpips_alex": 0.2225999411770968,
+     "delta_lpips_alex": 0.011725464729758783,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 21.958601435994716,
+     "delta_psnr": -4.184015669473788,
+     "ssim": 0.6692363789411095,
+     "delta_ssim": -0.09681723127520181,
+     "lpips_vgg": 0.2531252280483401,
+     "delta_lpips_vgg": 0.08054232603408457,
+     "lpips_alex": 0.16505355230434154,
+     "delta_lpips_alex": 0.07809620880620266,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 19.766391457580937,
+     "delta_psnr": -1.5873286394568962,
+     "ssim": 0.4434809372192476,
+     "delta_ssim": -0.08041754752639832,
+     "lpips_vgg": 0.30923360683084505,
+     "delta_lpips_vgg": 0.03765247217038783,
+     "lpips_alex": 0.174027271629349,
+     "delta_lpips_alex": 0.006765306662253248,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 25.24916765166492,
+     "delta_psnr": -0.48695659249778683,
+     "ssim": 0.7476839539481372,
+     "delta_ssim": -0.008662103152856595,
+     "lpips_vgg": 0.24983890318289037,
+     "delta_lpips_vgg": 0.014283238629984662,
+     "lpips_alex": 0.14545278305687556,
+     "delta_lpips_alex": 0.012460246863888531,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.85988600661115,
+     "delta_psnr": -0.09944590126595847,
+     "ssim": 0.7427470795507354,
+     "delta_ssim": 0.0010202730574258945,
+     "lpips_vgg": 0.291962954086986,
+     "delta_lpips_vgg": 0.011890835151439759,
+     "lpips_alex": 0.15226413915312387,
+     "delta_lpips_alex": 0.014927164447016833,
+     "n_views": 123
+    }
+   },
+   "opacity": {
+    "overall": {
+     "psnr": 14.124102728153632,
+     "delta_psnr": -0.22501318435358808,
+     "ssim": 0.6289643572597969,
+     "delta_ssim": -0.0013102317244056763,
+     "lpips_vgg": 0.3293850058462562,
+     "delta_lpips_vgg": 0.0012020812771184658,
+     "lpips_alex": 0.23183698806820846,
+     "delta_lpips_alex": 0.001560502784038947,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 22.439640004460404,
+     "delta_psnr": -0.7380593792209781,
+     "ssim": 0.6606509787280385,
+     "delta_ssim": -0.0014745786907227059,
+     "lpips_vgg": 0.3200728016171029,
+     "delta_lpips_vgg": 0.0012891370106518753,
+     "lpips_alex": 0.21259164725377308,
+     "delta_lpips_alex": 0.0017171708064350655,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 25.391309959132496,
+     "delta_psnr": -0.751307146336005,
+     "ssim": 0.7323589930689431,
+     "delta_ssim": -0.03369461714736814,
+     "lpips_vgg": 0.19747323052185337,
+     "delta_lpips_vgg": 0.024890328507597852,
+     "lpips_alex": 0.1027203016588843,
+     "delta_lpips_alex": 0.015762958160745418,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 21.42412759424225,
+     "delta_psnr": 0.07040749720441616,
+     "ssim": 0.5247432778521282,
+     "delta_ssim": 0.0008447931064822809,
+     "lpips_vgg": 0.2699876243506021,
+     "delta_lpips_vgg": -0.0015935103098551433,
+     "lpips_alex": 0.16664975784658417,
+     "delta_lpips_alex": -0.00061220712051159,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 25.775363135143994,
+     "delta_psnr": 0.03923889098128652,
+     "ssim": 0.7565271951318756,
+     "delta_ssim": 0.00018113803088180418,
+     "lpips_vgg": 0.23623176330957957,
+     "delta_lpips_vgg": 0.0006760987566738594,
+     "lpips_alex": 0.13425531250432254,
+     "delta_lpips_alex": 0.0012627763113355248,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.967903928058902,
+     "delta_psnr": 0.008572020181795446,
+     "ssim": 0.7418586757124924,
+     "delta_ssim": 0.00013186921918295264,
+     "lpips_vgg": 0.2809522658344207,
+     "delta_lpips_vgg": 0.0008801468988744224,
+     "lpips_alex": 0.13830529456216145,
+     "delta_lpips_alex": 0.0009683198560544146,
+     "n_views": 123
+    }
+   },
+   "scale": {
+    "overall": {
+     "psnr": 14.001939073810732,
+     "delta_psnr": -0.3471768386964876,
+     "ssim": 0.6287565866136938,
+     "delta_ssim": -0.0015180023705087056,
+     "lpips_vgg": 0.3295061050391779,
+     "delta_lpips_vgg": 0.001323180470040174,
+     "lpips_alex": 0.2321446557355121,
+     "delta_lpips_alex": 0.001868170451342575,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 22.190433139723492,
+     "delta_psnr": -0.9872662439578916,
+     "ssim": 0.6604229725473295,
+     "delta_ssim": -0.0017025848714316764,
+     "lpips_vgg": 0.32008613197784114,
+     "delta_lpips_vgg": 0.001302467371390118,
+     "lpips_alex": 0.21288204750394432,
+     "delta_lpips_alex": 0.002007571056606324,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 26.538951959067244,
+     "delta_psnr": 0.396334853598742,
+     "ssim": 0.7596302032470703,
+     "delta_ssim": -0.006423406969241011,
+     "lpips_vgg": 0.18043608703022082,
+     "delta_lpips_vgg": 0.007853185015965283,
+     "lpips_alex": 0.09214414865141962,
+     "delta_lpips_alex": 0.005186805153280739,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 21.363147584403432,
+     "delta_psnr": 0.009427487365598602,
+     "ssim": 0.5232178249010225,
+     "delta_ssim": -0.0006806598446233486,
+     "lpips_vgg": 0.27284585981349635,
+     "delta_lpips_vgg": 0.0012647251530391414,
+     "lpips_alex": 0.16743952066190843,
+     "delta_lpips_alex": 0.00017755569481268162,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 25.76226337169244,
+     "delta_psnr": 0.02613912752973355,
+     "ssim": 0.7564800822637915,
+     "delta_ssim": 0.00013402516279763322,
+     "lpips_vgg": 0.2358849924512026,
+     "delta_lpips_vgg": 0.0003293278982968834,
+     "lpips_alex": 0.13324262522827318,
+     "delta_lpips_alex": 0.0002500890352861668,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.95439747678555,
+     "delta_psnr": -0.0049344310915567045,
+     "ssim": 0.7415356897726292,
+     "delta_ssim": -0.00019111672068029885,
+     "lpips_vgg": 0.28056811704868223,
+     "delta_lpips_vgg": 0.0004959981131359814,
+     "lpips_alex": 0.1381114225804321,
+     "delta_lpips_alex": 0.0007744478743250777,
+     "n_views": 123
+    }
+   },
+   "all": {
+    "overall": {
+     "psnr": 14.13590076493054,
+     "delta_psnr": -0.213215147576681,
+     "ssim": 0.6301587931508941,
+     "delta_ssim": -0.0001157958333085223,
+     "lpips_vgg": 0.3376539388323218,
+     "delta_lpips_vgg": 0.00947101426318409,
+     "lpips_alex": 0.24275449003145946,
+     "delta_lpips_alex": 0.012478004747289953,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 22.173541871512807,
+     "delta_psnr": -1.0041575121685742,
+     "ssim": 0.661741563459722,
+     "delta_ssim": -0.0003839939590392074,
+     "lpips_vgg": 0.3288286127210633,
+     "delta_lpips_vgg": 0.010044948114612238,
+     "lpips_alex": 0.2241478551451753,
+     "delta_lpips_alex": 0.013273378697837271,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 22.480730099406667,
+     "delta_psnr": -3.661887006061833,
+     "ssim": 0.637112107461061,
+     "delta_ssim": -0.12894150275525038,
+     "lpips_vgg": 0.292272571383453,
+     "delta_lpips_vgg": 0.11968966936919748,
+     "lpips_alex": 0.18470096055085097,
+     "delta_lpips_alex": 0.09774361705271209,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 19.510983742349516,
+     "delta_psnr": -1.8427363546883189,
+     "ssim": 0.42605750517147345,
+     "delta_ssim": -0.09784097957417248,
+     "lpips_vgg": 0.313600112267626,
+     "delta_lpips_vgg": 0.0420189776071688,
+     "lpips_alex": 0.1755027543238508,
+     "delta_lpips_alex": 0.008240789356755047,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 25.331228884255015,
+     "delta_psnr": -0.404895359907693,
+     "ssim": 0.7491381904943203,
+     "delta_ssim": -0.007207866606673574,
+     "lpips_vgg": 0.25055912694310756,
+     "delta_lpips_vgg": 0.015003462390201847,
+     "lpips_alex": 0.1472413822766242,
+     "delta_lpips_alex": 0.014248846083637176,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.8521890989164,
+     "delta_psnr": -0.10714280896070527,
+     "ssim": 0.7428317603056993,
+     "delta_ssim": 0.001104953812389839,
+     "lpips_vgg": 0.29396327457776883,
+     "delta_lpips_vgg": 0.013891155642222583,
+     "lpips_alex": 0.15378529729881907,
+     "delta_lpips_alex": 0.01644832259271203,
+     "n_views": 123
+    }
+   }
+  },
+  "400042": {
+   "per_frame": {
+    "overall": {
+     "psnr": 13.330873483564796,
+     "delta_psnr": 0.0,
+     "ssim": 0.6232874577607566,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.365319357897208,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.2555142171014615,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 21.958040570825094,
+     "delta_psnr": 0.0,
+     "ssim": 0.6640192900246721,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.3467704125536167,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.2277916767975179,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 25.853056267994205,
+     "delta_psnr": 0.0,
+     "ssim": 0.7867808778111528,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.1694843675184056,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.14918812497602246,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 21.814553136748028,
+     "delta_psnr": 0.0,
+     "ssim": 0.4718962929597715,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.2697290070657808,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.10833863096266258,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.928040050878757,
+     "delta_psnr": 0.0,
+     "ssim": 0.7166094091849599,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.22199946799413944,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.10825010128622133,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.842419616575164,
+     "delta_psnr": 0.0,
+     "ssim": 0.7350315160867644,
+     "delta_ssim": 0.0,
+     "lpips_vgg": 0.29655872854760024,
+     "delta_lpips_vgg": 0.0,
+     "lpips_alex": 0.16664039301193825,
+     "delta_lpips_alex": 0.0,
+     "n_views": 123
+    }
+   },
+   "rgb": {
+    "overall": {
+     "psnr": 13.312663159719328,
+     "delta_psnr": -0.018210323845467915,
+     "ssim": 0.6237436247065784,
+     "delta_ssim": 0.0004561669458218706,
+     "lpips_vgg": 0.37066867075315335,
+     "delta_lpips_vgg": 0.00534931285594537,
+     "lpips_alex": 0.2672208099345851,
+     "delta_lpips_alex": 0.011706592833123556,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 21.85704545276921,
+     "delta_psnr": -0.10099511805588637,
+     "ssim": 0.664497210242884,
+     "delta_ssim": 0.00047792021821184855,
+     "lpips_vgg": 0.3525708644855313,
+     "delta_lpips_vgg": 0.0058004519319146625,
+     "lpips_alex": 0.240444532981733,
+     "delta_lpips_alex": 0.012652856184215081,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 21.182470864396755,
+     "delta_psnr": -4.6705854035974514,
+     "ssim": 0.6514101752905341,
+     "delta_ssim": -0.13537070252061859,
+     "lpips_vgg": 0.2362984384947676,
+     "delta_lpips_vgg": 0.066814070976362,
+     "lpips_alex": 0.25149215297485755,
+     "delta_lpips_alex": 0.10230402799883509,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 20.37574178804227,
+     "delta_psnr": -1.438811348705757,
+     "ssim": 0.3604964680545698,
+     "delta_ssim": -0.11139982490520167,
+     "lpips_vgg": 0.30895297168716185,
+     "delta_lpips_vgg": 0.039223964621381065,
+     "lpips_alex": 0.14084574761914043,
+     "delta_lpips_alex": 0.03250711665647786,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.246638918310648,
+     "delta_psnr": -0.6814011325681113,
+     "ssim": 0.7070410745899852,
+     "delta_ssim": -0.009568334594974673,
+     "lpips_vgg": 0.23603281039532606,
+     "delta_lpips_vgg": 0.014033342401186625,
+     "lpips_alex": 0.14006535769478093,
+     "delta_lpips_alex": 0.031815256408559596,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.78438213782582,
+     "delta_psnr": -0.058037478749344985,
+     "ssim": 0.7346558832540745,
+     "delta_ssim": -0.0003756328326899831,
+     "lpips_vgg": 0.3066799926563976,
+     "delta_lpips_vgg": 0.0101212641087974,
+     "lpips_alex": 0.17815939997269856,
+     "delta_lpips_alex": 0.011519006960760287,
+     "n_views": 123
+    }
+   },
+   "opacity": {
+    "overall": {
+     "psnr": 13.26713707388901,
+     "delta_psnr": -0.06373640967578423,
+     "ssim": 0.6220348467671775,
+     "delta_ssim": -0.0012526109935791512,
+     "lpips_vgg": 0.36654636554601716,
+     "delta_lpips_vgg": 0.0012270076488091694,
+     "lpips_alex": 0.2580430874737298,
+     "delta_lpips_alex": 0.0025288703722682426,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 21.706133140781063,
+     "delta_psnr": -0.25190743004403465,
+     "ssim": 0.6625869172375377,
+     "delta_ssim": -0.0014323727871344341,
+     "lpips_vgg": 0.3481364351947133,
+     "delta_lpips_vgg": 0.001366022641096658,
+     "lpips_alex": 0.23049787474357017,
+     "delta_lpips_alex": 0.002706197946052241,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 24.816570999176523,
+     "delta_psnr": -1.0364852688176844,
+     "ssim": 0.7525046058302003,
+     "delta_ssim": -0.03427627198095244,
+     "lpips_vgg": 0.1995753539286978,
+     "delta_lpips_vgg": 0.030090986410292182,
+     "lpips_alex": 0.17383799962396543,
+     "delta_lpips_alex": 0.024649874647942986,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 21.782832213533602,
+     "delta_psnr": -0.03172092321442395,
+     "ssim": 0.465537400991936,
+     "delta_ssim": -0.006358891967835465,
+     "lpips_vgg": 0.2757083754229352,
+     "delta_lpips_vgg": 0.005979368357154412,
+     "lpips_alex": 0.11295161599187346,
+     "delta_lpips_alex": 0.004612985029210889,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.874710466803574,
+     "delta_psnr": -0.0533295840751834,
+     "ssim": 0.7152492103537893,
+     "delta_ssim": -0.001360198831170555,
+     "lpips_vgg": 0.2259769806774651,
+     "delta_lpips_vgg": 0.003977512683325667,
+     "lpips_alex": 0.1137010788893312,
+     "delta_lpips_alex": 0.005450977603109871,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.81769770335376,
+     "delta_psnr": -0.024721913221405774,
+     "ssim": 0.7345166405042013,
+     "delta_ssim": -0.0005148755825631987,
+     "lpips_vgg": 0.2977438423691726,
+     "delta_lpips_vgg": 0.0011851138215724045,
+     "lpips_alex": 0.1680130698089677,
+     "delta_lpips_alex": 0.0013726767970294487,
+     "n_views": 123
+    }
+   },
+   "scale": {
+    "overall": {
+     "psnr": 13.205503254401975,
+     "delta_psnr": -0.12537022916282095,
+     "ssim": 0.6203391755499491,
+     "delta_ssim": -0.00294828221080749,
+     "lpips_vgg": 0.3665843889480684,
+     "delta_lpips_vgg": 0.0012650310508603973,
+     "lpips_alex": 0.2580836403176067,
+     "delta_lpips_alex": 0.002569423216145213,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 21.533106623626338,
+     "delta_psnr": -0.42493394719875927,
+     "ssim": 0.6607099102764595,
+     "delta_ssim": -0.003309379748212613,
+     "lpips_vgg": 0.34806624781794665,
+     "delta_lpips_vgg": 0.0012958352643299878,
+     "lpips_alex": 0.2305131510990422,
+     "delta_lpips_alex": 0.0027214743015242784,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 25.72113938447906,
+     "delta_psnr": -0.13191688351514863,
+     "ssim": 0.7710002113163956,
+     "delta_ssim": -0.01578066649475718,
+     "lpips_vgg": 0.18100836497496783,
+     "delta_lpips_vgg": 0.011523997456562228,
+     "lpips_alex": 0.15433325703308834,
+     "delta_lpips_alex": 0.005145132057065886,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 21.81312128780334,
+     "delta_psnr": -0.001431848944687262,
+     "ssim": 0.46937315396177093,
+     "delta_ssim": -0.0025231389980006026,
+     "lpips_vgg": 0.27086048870067286,
+     "delta_lpips_vgg": 0.0011314816348920993,
+     "lpips_alex": 0.10739372510129844,
+     "delta_lpips_alex": -0.0009449058613641476,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.940731091227956,
+     "delta_psnr": 0.012691040349200489,
+     "ssim": 0.716591854405597,
+     "delta_ssim": -1.7554779362872363e-05,
+     "lpips_vgg": 0.22318103982181084,
+     "delta_lpips_vgg": 0.0011815718276713921,
+     "lpips_alex": 0.10851789399133466,
+     "delta_lpips_alex": 0.0002677927051133257,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.833969693842942,
+     "delta_psnr": -0.008449922732221402,
+     "ssim": 0.7345256199681662,
+     "delta_ssim": -0.0005058961185982557,
+     "lpips_vgg": 0.29721169282750387,
+     "delta_lpips_vgg": 0.0006529642799036289,
+     "lpips_alex": 0.1670774057870958,
+     "delta_lpips_alex": 0.00043701277515752527,
+     "n_views": 123
+    }
+   },
+   "all": {
+    "overall": {
+     "psnr": 13.175976634994756,
+     "delta_psnr": -0.15489684857004057,
+     "ssim": 0.6214481102741831,
+     "delta_ssim": -0.0018393474865735062,
+     "lpips_vgg": 0.3722903226933828,
+     "delta_lpips_vgg": 0.006970964796174832,
+     "lpips_alex": 0.2718822270389495,
+     "delta_lpips_alex": 0.016368009937487965,
+     "n_views": 123
+    },
+    "covered": {
+     "psnr": 21.330790510022542,
+     "delta_psnr": -0.6272500608025527,
+     "ssim": 0.6619053022648261,
+     "delta_ssim": -0.002113987759846013,
+     "lpips_vgg": 0.35429351068124537,
+     "delta_lpips_vgg": 0.007523098127628729,
+     "lpips_alex": 0.24535295427814732,
+     "delta_lpips_alex": 0.0175612774806294,
+     "n_views": 123
+    },
+    "mouth_interior": {
+     "psnr": 21.770943878142813,
+     "delta_psnr": -4.082112389851392,
+     "ssim": 0.6167287736888823,
+     "delta_ssim": -0.17005210412227043,
+     "lpips_vgg": 0.2786678513133429,
+     "delta_lpips_vgg": 0.1091834837949373,
+     "lpips_alex": 0.2735597126609911,
+     "delta_lpips_alex": 0.12437158768496863,
+     "n_views": 123
+    },
+    "eye_openings": {
+     "psnr": 20.007875188579405,
+     "delta_psnr": -1.8066779481686228,
+     "ssim": 0.3345980469773455,
+     "delta_ssim": -0.13729824598242596,
+     "lpips_vgg": 0.31718636988624327,
+     "delta_lpips_vgg": 0.047457362820462486,
+     "lpips_alex": 0.14601320240313445,
+     "delta_lpips_alex": 0.037674571440471864,
+     "n_views": 123
+    },
+    "eyelids": {
+     "psnr": 26.273862714689923,
+     "delta_psnr": -0.6541773361888358,
+     "ssim": 0.7065341671307882,
+     "delta_ssim": -0.01007524205417168,
+     "lpips_vgg": 0.24017996298588387,
+     "delta_lpips_vgg": 0.01818049499174444,
+     "lpips_alex": 0.145564303104955,
+     "delta_lpips_alex": 0.03731420181873368,
+     "n_views": 123
+    },
+    "other_skin": {
+     "psnr": 26.76614532625772,
+     "delta_psnr": -0.07627429031744236,
+     "ssim": 0.7348187779023395,
+     "delta_ssim": -0.0002127381844249198,
+     "lpips_vgg": 0.30833799567649034,
+     "delta_lpips_vgg": 0.011779267128890122,
+     "lpips_alex": 0.17965838834037626,
+     "delta_lpips_alex": 0.013017995328437991,
+     "n_views": 123
+    }
+   }
+  }
+ },
+ "vs_per_frame": {
+  "rgb": {
+   "overall": {
+    "psnr": 37.94022343023037,
+    "ssim": 0.9896412528950348,
+    "lpips_vgg": 0.04808924621763591,
+    "lpips_alex": 0.023338920065784842
+   },
+   "covered": {
+    "psnr": 37.711317791202205,
+    "ssim": 0.98863142292674,
+    "lpips_vgg": 0.05136454227534413,
+    "lpips_alex": 0.02490230548248543
+   },
+   "mouth_interior": {
+    "psnr": 23.609949101600545,
+    "ssim": 0.8214675013611956,
+    "lpips_vgg": 0.12230376639784513,
+    "lpips_alex": 0.09866083847979705
+   },
+   "eye_openings": {
+    "psnr": 24.3104596060466,
+    "ssim": 0.834702351552038,
+    "lpips_vgg": 0.1017074897118054,
+    "lpips_alex": 0.05537477670222279
+   },
+   "eyelids": {
+    "psnr": 34.39108612091561,
+    "ssim": 0.9685055558597492,
+    "lpips_vgg": 0.05326860121938433,
+    "lpips_alex": 0.03804413254213769
+   },
+   "other_skin": {
+    "psnr": 40.53863206853065,
+    "ssim": 0.991527944076352,
+    "lpips_vgg": 0.05942046288956149,
+    "lpips_alex": 0.029457399616558053
+   }
+  },
+  "opacity": {
+   "overall": {
+    "psnr": 37.77606339312504,
+    "ssim": 1.0005145171470435,
+    "lpips_vgg": 0.010916431796633534,
+    "lpips_alex": 0.005713339588355001
+   },
+   "covered": {
+    "psnr": 38.659689846400646,
+    "ssim": 1.000633681531198,
+    "lpips_vgg": 0.010894855999243938,
+    "lpips_alex": 0.005636223979915182
+   },
+   "mouth_interior": {
+    "psnr": 29.753339271235273,
+    "ssim": 0.9304988174257562,
+    "lpips_vgg": 0.05519884213461947,
+    "lpips_alex": 0.021931318943527574
+   },
+   "eye_openings": {
+    "psnr": 36.03608160484128,
+    "ssim": 0.9770466283084901,
+    "lpips_vgg": 0.019229886398415982,
+    "lpips_alex": 0.005993254346770505
+   },
+   "eyelids": {
+    "psnr": 45.79777463018733,
+    "ssim": 0.99805219176662,
+    "lpips_vgg": 0.009491219492578692,
+    "lpips_alex": 0.004340271728597884
+   },
+   "other_skin": {
+    "psnr": 53.18379399576161,
+    "ssim": 1.0059060510904163,
+    "lpips_vgg": 0.005797376615174498,
+    "lpips_alex": 0.00266213931501679
+   }
+  },
+  "scale": {
+   "overall": {
+    "psnr": 37.030482240485625,
+    "ssim": 1.0010026312132838,
+    "lpips_vgg": 0.005921785855352838,
+    "lpips_alex": 0.0039925881512248565
+   },
+   "covered": {
+    "psnr": 38.337035612039124,
+    "ssim": 1.001089211724961,
+    "lpips_vgg": 0.005697742564828314,
+    "lpips_alex": 0.003851701797782456
+   },
+   "mouth_interior": {
+    "psnr": 35.61042255825467,
+    "ssim": 0.9718557958034318,
+    "lpips_vgg": 0.024831371229182334,
+    "lpips_alex": 0.010483585472684354
+   },
+   "eye_openings": {
+    "psnr": 44.58156826696422,
+    "ssim": 0.9964708320816681,
+    "lpips_vgg": 0.004573267846378349,
+    "lpips_alex": 0.0010900032504014975
+   },
+   "eyelids": {
+    "psnr": 50.99719172893824,
+    "ssim": 1.0007763273993804,
+    "lpips_vgg": 0.0036428287545809657,
+    "lpips_alex": 0.0010341565308620432
+   },
+   "other_skin": {
+    "psnr": 56.37816266315739,
+    "ssim": 1.0053777458868052,
+    "lpips_vgg": 0.002230582734807155,
+    "lpips_alex": 0.001114735696881222
+   }
+  },
+  "all": {
+   "overall": {
+    "psnr": 32.16690294141692,
+    "ssim": 0.9814506765949694,
+    "lpips_vgg": 0.058996079373488906,
+    "lpips_alex": 0.030531306238718796
+   },
+   "covered": {
+    "psnr": 32.96277432583858,
+    "ssim": 0.9810893621225021,
+    "lpips_vgg": 0.0617469349992146,
+    "lpips_alex": 0.0318694568837319
+   },
+   "mouth_interior": {
+    "psnr": 23.632199198896,
+    "ssim": 0.7534018189603398,
+    "lpips_vgg": 0.18423900371644555,
+    "lpips_alex": 0.12822980264095757
+   },
+   "eye_openings": {
+    "psnr": 23.132127820637812,
+    "ssim": 0.7750134421234854,
+    "lpips_vgg": 0.12406523218807489,
+    "lpips_alex": 0.06359337888112883
+   },
+   "eyelids": {
+    "psnr": 34.14726820095445,
+    "ssim": 0.9627512885626093,
+    "lpips_vgg": 0.06117607617301508,
+    "lpips_alex": 0.043566192924310035
+   },
+   "other_skin": {
+    "psnr": 40.264120760971934,
+    "ssim": 0.9901006717668962,
+    "lpips_vgg": 0.0646581878547423,
+    "lpips_alex": 0.03263675855084002
+   }
+  }
+ },
+ "jod": {
+  "setting": {
+   "package": "pyfvvdp 1.2.2",
+   "display": "standard_4k",
+   "foveated": false,
+   "fps": 30.0,
+   "composite": "onto white with the foreground mask"
+  },
+  "vs_real": {
+   "per_frame": {
+    "400016": 6.211094856262207,
+    "400028": 6.169191837310791,
+    "400042": 5.840235710144043,
+    "mean": 6.073507467905681
+   },
+   "rgb": {
+    "400016": 6.131439208984375,
+    "400028": 6.119339942932129,
+    "400042": 5.811293125152588,
+    "mean": 6.02069075902303
+   },
+   "opacity": {
+    "400016": 6.219756603240967,
+    "400028": 6.091218948364258,
+    "400042": 5.848975658416748,
+    "mean": 6.053317070007324
+   },
+   "scale": {
+    "400016": 6.215198040008545,
+    "400028": 6.015231132507324,
+    "400042": 5.836991786956787,
+    "mean": 6.022473653157552
+   },
+   "all": {
+    "400016": 6.129487991333008,
+    "400028": 6.028361797332764,
+    "400042": 5.834975719451904,
+    "mean": 5.997608502705892
+   }
+  },
+  "vs_per_frame": {
+   "rgb": {
+    "400016": 9.044527053833008,
+    "400028": 9.130756378173828,
+    "400042": 9.095379829406738,
+    "mean": 9.090221087137857
+   },
+   "opacity": {
+    "400016": 9.63602352142334,
+    "400028": 8.825761795043945,
+    "400042": 9.369986534118652,
+    "mean": 9.277257283528646
+   },
+   "scale": {
+    "400016": 9.57839584350586,
+    "400028": 8.554924011230469,
+    "400042": 9.260307312011719,
+    "mean": 9.131209055582682
+   },
+   "all": {
+    "400016": 8.87331485748291,
+    "400028": 8.265727043151855,
+    "400042": 8.720248222351074,
+    "mean": 8.619763374328613
+   }
+  }
+ },
+ "attribute_variation": {
+  "mouth_interior": {
+   "std_rgb": 0.11660384386777878,
+   "std_opacity": 0.01977381482720375,
+   "std_scale": 5.2982260967837647e-05,
+   "mean_opacity": 0.03291056677699089,
+   "n_texels": 10836
+  },
+  "eye_openings": {
+   "std_rgb": 0.07727901637554169,
+   "std_opacity": 0.015401232987642288,
+   "std_scale": 2.543824302847497e-05,
+   "mean_opacity": 0.06299034506082535,
+   "n_texels": 7867
+  },
+  "eyelids": {
+   "std_rgb": 0.036314189434051514,
+   "std_opacity": 0.013346274383366108,
+   "std_scale": 2.0983305148547515e-05,
+   "mean_opacity": 0.08278482407331467,
+   "n_texels": 21803
+  },
+  "other_skin": {
+   "std_rgb": 0.0195272509008646,
+   "std_opacity": 0.009233946911990643,
+   "std_scale": 1.0028383258031681e-05,
+   "mean_opacity": 0.11080258339643478,
+   "n_texels": 359529
+  }
+ },
+ "grid_frames": {
+  "open_mouth": "049866",
+  "middle": "049971",
+  "fixed_camera": "400016",
+  "columns": [
+   "real",
+   "per_frame",
+   "rgb",
+   "opacity",
+   "scale",
+   "all",
+   "regions"
+  ],
+  "region_colours": {
+   "mouth_interior": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "eye_openings": [
+    0.0,
+    0.3,
+    1.0
+   ],
+   "eyelids": [
+    0.0,
+    0.9,
+    0.0
+   ],
+   "other_skin": [
+    1.0,
+    0.85,
+    0.0
+   ]
+  }
+ }
+}

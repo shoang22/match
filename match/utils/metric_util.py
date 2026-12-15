@@ -79,14 +79,12 @@ def _gaussian_window(size: int, sigma: float, channels: int) -> torch.Tensor:
     return window.expand(channels, 1, size, size).contiguous()
 
 
-def masked_ssim(pred: torch.Tensor, real: torch.Tensor, mask: torch.Tensor,
-                background: float = 0.0) -> float:
-    """SSIM averaged over the foreground pixels.
+def ssim_map(pred: torch.Tensor, real: torch.Tensor, mask: torch.Tensor, background: float = 0.0) -> torch.Tensor:
+    """(H, W) SSIM per pixel, averaged over the channels, of the images with `background` painted outside the mask.
 
-    Both images get `background` painted over the background, then the standard
-    SSIM map (11x11 Gaussian window, sigma 1.5, peak 1, reflect padding so the map
-    matches the image size) is averaged over the mask. Windows near the mask edge
-    see the shared fill colour, which is identical in both images.
+    The standard SSIM map: 11x11 Gaussian window, sigma 1.5, peak 1, reflect padding so the map matches the image
+    size. Windows near the mask edge see the shared fill colour, which is identical in both images. Average it over
+    any pixels of the mask (masked_ssim: all of them).
     """
     pred, real, mask = _prepare(pred, real, mask)
     pred, real = _fill_background(pred, real, mask, background)
@@ -103,9 +101,16 @@ def masked_ssim(pred: torch.Tensor, real: torch.Tensor, mask: torch.Tensor,
     var_p = blur(pred * pred) - mu_p ** 2
     var_r = blur(real * real) - mu_r ** 2
     cov = blur(pred * real) - mu_p * mu_r
-    ssim_map = ((2 * mu_p * mu_r + c1) * (2 * cov + c2)) / (
+    ssim = ((2 * mu_p * mu_r + c1) * (2 * cov + c2)) / (
         (mu_p ** 2 + mu_r ** 2 + c1) * (var_p + var_r + c2))
-    return ssim_map[mask.expand_as(ssim_map)].mean().item()
+    return ssim[0].mean(dim=0)
+
+
+def masked_ssim(pred: torch.Tensor, real: torch.Tensor, mask: torch.Tensor,
+                background: float = 0.0) -> float:
+    """SSIM averaged over the foreground pixels: `ssim_map` averaged over the mask."""
+    _, _, m = _prepare(pred, real, mask)
+    return ssim_map(pred, real, mask, background)[m[0, 0]].mean().item()
 
 
 @functools.lru_cache(maxsize=None)
@@ -114,22 +119,27 @@ def _lpips_model(net: str):
     return lpips.LPIPS(net=net, spatial=True, verbose=False).eval().requires_grad_(False)
 
 
-def masked_lpips(pred: torch.Tensor, real: torch.Tensor, mask: torch.Tensor,
-                 background: float = 0.0, net: str = 'vgg') -> float:
-    """LPIPS averaged over the foreground pixels (lower is better, 0 = identical).
+def lpips_map(pred: torch.Tensor, real: torch.Tensor, mask: torch.Tensor, background: float = 0.0,
+              net: str = 'vgg') -> torch.Tensor:
+    """(H, W) spatial LPIPS of the images with `background` painted outside the mask (lower is better).
 
-    Both images get `background` painted over the background, then the spatial
-    LPIPS map is averaged over the mask. `net='vgg'` matches the runner's training
-    loss (`MatchRunner.init_lpips`). The torchvision backbone weights are
-    downloaded on first use if not cached; the linear-layer weights ship with the
-    lpips package.
+    `net='vgg'` matches the runner's training loss (`MatchRunner.init_lpips`); 'alex' is the backbone most 4D
+    benchmarks report. The torchvision backbone weights are downloaded on first use if not cached; the
+    linear-layer weights ship with the lpips package.
     """
     pred, real, mask = _prepare(pred, real, mask)
     pred, real = _fill_background(pred, real, mask, background)
     model = _lpips_model(net).to(pred.device)
     with torch.no_grad():
-        lpips_map = model(pred, real, normalize=True)  # (1, 1, H, W)
-    return lpips_map[mask].mean().item()
+        return model(pred, real, normalize=True)[0, 0]  # inputs in [0, 1]
+
+
+def masked_lpips(pred: torch.Tensor, real: torch.Tensor, mask: torch.Tensor,
+                 background: float = 0.0, net: str = 'vgg') -> float:
+    """LPIPS averaged over the foreground pixels (lower is better, 0 = identical): `lpips_map` averaged over the
+    mask."""
+    _, _, m = _prepare(pred, real, mask)
+    return lpips_map(pred, real, mask, background, net)[m[0, 0]].mean().item()
 
 
 # --- Temporal consistency -----------------------------------------------------

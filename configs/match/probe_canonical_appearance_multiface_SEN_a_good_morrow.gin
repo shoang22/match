@@ -1,0 +1,27 @@
+# PYTHONPATH=$(pwd):$PYFVVDP PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output python scripts/match/probe_canonical_appearance.py --gin_configs configs/match/probe_canonical_appearance_multiface_SEN_a_good_morrow.gin
+# Canonical-appearance probe (#95): the pretrained per-frame MATCH model (uv_res_1024, 860k) on all 123 frames of
+# Multiface subject 8870559's SEN_a_good_morrow_to_you_my_boy (held out from training), with colour, opacity and scale
+# each frozen to its take mean, then all three, scored on the 3 held-out cameras per face region against the real
+# images and against the unmodified per-frame render. See scripts/match/probe_canonical_appearance.py.
+#
+# Rerun from the repo root, in the `match` conda env (in a worktree, symlink data/ and assets/ first, see CLAUDE.md):
+#   0. Data as configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin (included): the Multiface subset images and
+#      tracked meshes of 8870559, #70's Sapiens masks and #71's TEMPEH predictions.
+#   1. JOD needs FovVideoVDP. It is not in the env; install it outside it and put it on PYTHONPATH as $PYFVVDP:
+#        conda run -n match pip install --no-deps --target $PYFVVDP pyfvvdp==1.2.2
+#      Without it the run writes a note in place of the JOD scores.
+#   2. The command on the first line. Smoke check first (3 frames): --gin_bindings "NFRAMES = 3" --gin_bindings
+#      "OUT_DIR = 'experiments/match/probe_canonical_appearance/smoketest'"
+#
+# Output (OUT_DIR): metrics.json, table.md, frames_<camera>.png, config_<i>.gin and config_all.gin.
+
+include 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
+NAME = 'probe_canonical_appearance-multiface-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/probe_canonical_appearance/multiface_8870559_SEN_a_good_morrow'
+
+probe_canonical_appearance:
+  out_dir = %OUT_DIR
+  heldout_camera_ids = %HELDOUT_CAMERA_IDS
+  eye_region_masks = 'assets/ava256/vertex_masks2_ava.npz'
+  lpips_nets = ('vgg', 'alex')
+  jod = True
