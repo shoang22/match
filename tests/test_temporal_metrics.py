@@ -133,7 +133,7 @@ def test_motion_boundary_matches_lai_reference_code():
     low = 4 * torch.randn(2, 2, 8, 8, generator=g)
     flow = torch.nn.functional.interpolate(low, size=(H, W), mode='bilinear', align_corners=False)
     flow[:, :, 60:, :] += 1.5  # a sharp jump too
-    got = metric_util._motion_boundary(flow)
+    got = metric_util.motion_boundary(flow)
     assert got.shape == (2, 1, H, W) and got.dtype == torch.bool
     for i in range(2):
         assert torch.equal(got[i, 0], _lai_motion_boundary(flow[i]))
@@ -141,13 +141,13 @@ def test_motion_boundary_matches_lai_reference_code():
 
 def test_uniform_motion_has_no_motion_boundary():
     flow = torch.tensor([5.0, -3.0]).view(1, 2, 1, 1).expand(1, 2, H, W)
-    assert not metric_util._motion_boundary(flow).any()
+    assert not metric_util.motion_boundary(flow).any()
 
 
 def test_motion_boundary_flags_the_pixel_before_a_jump():
     flow = torch.zeros(1, 2, H, W)
     flow[:, 1, 64:, :] = 3.0  # lower half moves down 3 px, upper half still
-    boundary = metric_util._motion_boundary(flow)[0, 0]
+    boundary = metric_util.motion_boundary(flow)[0, 0]
     assert boundary[63].all()  # still side, just before the jump
     assert not boundary[:63].any() and not boundary[64:].any()
 
@@ -160,8 +160,8 @@ def test_motion_boundary_tolerance_grows_with_motion():
     fast = slow.clone()
     fast[0, 1] = 20.0                              # same ramp, plus fast vertical motion
     mid = (slice(None), slice(W // 2 - 2, W // 2 + 2))
-    assert metric_util._motion_boundary(slow)[0, 0][mid].all()
-    assert not metric_util._motion_boundary(fast)[0, 0][mid].any()
+    assert metric_util.motion_boundary(slow)[0, 0][mid].all()
+    assert not metric_util.motion_boundary(fast)[0, 0][mid].any()
 
 
 def test_pixels_on_motion_boundaries_are_ignored():

@@ -1,0 +1,20 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_sliding_3d_SEN_a_good_morrow.gin
+# The sliding diagnostic's 3D view (#55; stage 2 of spec #47): the full sequence evaluation of pretrained per-frame MATCH on all
+# 40 frames of TCE049's SEN_a_good_morrow_to_you_my_boy segment, plus metrics.json's 'sliding_3d' section. For each pair of
+# consecutive frames (7.5 fps), RAFT-large runs on the real footage of the 12 input cameras both ways (on the CPU), and each
+# texel's motion is triangulated at MATCH's position from the cameras that see it (depth against a depth render of MATCH in
+# each input camera) and whose flow passes the reliability mask there. The section has, per pair and face area (skin, eyes,
+# mouth, ears; the lips are in skin), the 3D difference between the triangulated motion and MATCH's motion in mm, the agreeing
+# cameras and the fraction of texels triangulated. OUT_DIR gets sliding_3d_texels.npz (per texel, masked texel order, see
+# MatchModel.uv_grid_mask) and UV maps of the agreeing cameras and of the 3D difference. See Sliding3D in
+# match/sequence_eval/sliding_3d.py.
+#
+# Same setup, data and steps as configs/match/eval_sequence_SEN_a_good_morrow.gin, whose notes apply.
+# Smoke check first (3 frames): add
+#   --gin_bindings "NFRAMES = 3" --gin_bindings "OUT_DIR = 'experiments/match/eval_sequence/sliding_3d_smoketest'"
+
+include 'configs/match/eval_sequence_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-sliding_3d-SEN_a_good_morrow'
+OUT_DIR = 'experiments/match/eval_sequence/sliding_3d_SEN_a_good_morrow'
+
+build_metric_collectors.sliding_3d = True
