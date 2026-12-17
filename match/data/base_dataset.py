@@ -258,6 +258,11 @@ class BaseSingleCaptureDataset(torch.utils.data.Dataset):
             assert img.dtype == np.uint8
             return img
 
+    def is_blank_view(self, frame_id: str, camera_id: str) -> bool:
+        """Whether the view's image is blank, a view that saw nothing (the Multiface release has all-black images,
+        #89). Capture types without blank images answer False."""
+        return False
+
     def check_image(self, frame_id:str, camera_id=str)->bool:
         raise NotImplementedError
 

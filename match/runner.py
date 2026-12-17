@@ -519,6 +519,8 @@ class MatchRunner:
                     + f"loss: {logs['training/loss']:.4f}, step_duration:"
                     f" {logs['training/step_duration']:.2e}, lr:"
                     f" {logs['training/lr']:.2e}"
+                    + "".join(f", {k.split('/')[-1]}: {logs[k]:.2f}" for k in
+                              ("Resources/GPU/peak_allocated(GB)", "Resources/GPU/peak_reserved(GB)") if k in logs)
                 )
                 self.tracker.log(
                     logs,
@@ -582,6 +584,9 @@ class MatchRunner:
         )
         vis_img_collector = collections.defaultdict(list)
         val_sample_counter = 0
+        val_start_time = time.time()
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats(accelerator.device)
             
         per_vertex_eucldist = np.zeros((0, len(self.template_vertices)), dtype=np.float32)
         for val_batch in iter(val_loader):
@@ -710,6 +715,18 @@ class MatchRunner:
                 (f"validation_{val_set_name}/" + k, v)
                 for k, v in all_val_metrics_mean.items()
             ])
+        )
+        # this process's peak tensor memory and the wall time of the pass, as train_step logs them for a step
+        log_dict[f"validation_{val_set_name}/duration(s)"] = time.time() - val_start_time
+        if torch.cuda.is_available():
+            log_dict[f"validation_{val_set_name}/Resources/GPU/peak_allocated(GB)"] = (
+                torch.cuda.max_memory_allocated(accelerator.device) / (1024**3))
+            log_dict[f"validation_{val_set_name}/Resources/GPU/peak_reserved(GB)"] = (
+                torch.cuda.max_memory_reserved(accelerator.device) / (1024**3))
+        logger.info(
+            f"Eval {val_set_name} [{global_update_step:06d}] took {log_dict[f'validation_{val_set_name}/duration(s)']:.0f} s"
+            + "".join(f", {k.split('/')[-1]}: {log_dict[k]:.2f}" for k in log_dict
+                      if k.startswith(f"validation_{val_set_name}/Resources/"))
         )
 
         # visualizing uv vertex mse

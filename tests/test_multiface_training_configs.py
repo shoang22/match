@@ -96,20 +96,47 @@ def test_the_fine_tune_lists_the_heldout_subjects_and_never_trains_on_them(tmp_p
   assert multiface_subjects_kept(dataset, everyone, tmp_path) == everyone - heldout
 
 
+def validation_sets(opt) -> dict:
+  return {val['name']: val for val in opt.val_loader_params}
+
+
+HELDOUT_VALIDATION, TRAINING_VALIDATION = 'multiface_val', 'multiface_train'
+
+
 def test_validation_scores_clips_of_the_heldout_subjects_at_the_training_frame_rate(tmp_path):
   opt = parsed_options(CONFIG)
   train = train_dataset(opt)
   heldout, everyone = set(subset()['heldout_subjects']), set(subset()['subjects'])
+  val = validation_sets(opt)[HELDOUT_VALIDATION]
+  dataset = val['kwargs']['dataset_kwargs']
 
-  assert opt.val_loader_params
-  for val in opt.val_loader_params:
-    dataset = val['kwargs']['dataset_kwargs']
-    assert val['cls'] == 'multiface'
-    assert multiface_subjects_kept(dataset, everyone, tmp_path) == heldout
-    assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
-        train['clip_length'], train['clip_stride'], 1)
-    # checkpoints are not chosen on the sequence that evaluates them
-    assert subset()['evaluation']['sequence'] in dataset['skip_sequences']
+  assert val['cls'] == 'multiface'
+  assert multiface_subjects_kept(dataset, everyone, tmp_path / 'subjects') == heldout
+  assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
+      train['clip_length'], train['clip_stride'], 1)
+  # checkpoints are not chosen on the sequence that evaluates them
+  assert subset()['evaluation']['sequence'] in dataset['skip_sequences']
+
+
+def test_validation_scores_training_subject_clips_next_to_the_heldout_ones(tmp_path):
+  # 13 subjects can overfit (#77): the gap between training and held-out subjects is logged on the same schedule,
+  # on clips like the training ones, and every pass scores the same clips
+  opt = parsed_options(CONFIG)
+  train = train_dataset(opt)
+  everyone = set(subset()['subjects'])
+  sets = validation_sets(opt)
+  dataset = sets[TRAINING_VALIDATION]['kwargs']['dataset_kwargs']
+
+  assert set(sets) == {HELDOUT_VALIDATION, TRAINING_VALIDATION}
+  assert sets[TRAINING_VALIDATION]['cls'] == 'multiface'
+  assert multiface_subjects_kept(dataset, everyone, tmp_path) == multiface_subjects_kept(train, everyone, tmp_path)
+  assert (dataset['clip_length'], dataset['clip_stride'], dataset['frame_stride']) == (
+      train['clip_length'], train['clip_stride'], 1)
+  for k in ('root_path', 'mask_directory', 'sapiens_segmentation_directory', 'uv_directory', 'coarse_mesh_directory',
+            'require_segmentation', 'camera_angles', 'head_crop', 'height', 'width'):
+    assert dataset[k] == sets[HELDOUT_VALIDATION]['kwargs']['dataset_kwargs'][k], k
+  for val in sets.values():
+    assert val['kwargs']['dataset_kwargs']['deterministic_shuffle']
 
 
 def test_the_fine_tune_trains_without_the_trajectory_smoothness_loss():
@@ -201,10 +228,7 @@ A100_80GB_PEAK_GIB = {
 # 48 ran out of GPU memory at its first step; 44 was not measured (about 74.4 GiB by the trend, inside the headroom).
 A100_80GB_GIB = 79.2
 HEADROOM_GIB = 0.1 * 80e9 / 2 ** 30  # 10% of the card's 80 GB: fragmentation, the allocator's reserve, variation
-# The same runs' host memory (sacct MaxRSS of the job, 8 training and 2 validation DataLoader workers), GiB. Clips of 32
-# were killed in a 96G job; these ran in 240G.
-HOST_PEAK_GIB = {32: 127.1, 36: 124.7, 40: 147.1}
-HOST_HEADROOM = 1.25  # the full data's longer sequences and index, and MaxRSS sampling between polls
+HOST_HEADROOM = 1.25  # host memory requested over measured
 
 
 def test_the_hopper_fine_tune_uses_the_longest_measured_clip_that_fits_one_a100_80gb_with_headroom():
@@ -223,8 +247,7 @@ def test_the_hopper_fine_tune_is_the_fine_tune_with_longer_clips():
 
   for k in ('temporal', 'temporal_freeze_spatial', 'temporal_spatial_lr', 'grad_checkpoint', 'optimizer',
             'lr_scheduler', 'load_pretrained_model', 'load_pretrained_model_ckpt', 'num_input_views', 'num_render_views',
-            'geom_only_steps', 'mesh_vert_weight', 'xyz_weight', 'noloss_masks', 'temporal_loss_weight',
-            'max_val_steps'):
+            'geom_only_steps', 'mesh_vert_weight', 'xyz_weight', 'noloss_masks', 'temporal_loss_weight'):
     assert getattr(opt, k) == getattr(base, k), k
   for split in ('only_subjects', 'exclude_subjects', 'training', 'root_path', 'uv_directory', 'mask_directory'):
     assert train_dataset(opt).get(split) == train_dataset(base).get(split), split
@@ -242,17 +265,185 @@ def test_the_hopper_trajectory_smoothness_variant_is_the_hopper_fine_tune_plus_t
   assert opt.base_folder not in (hopper.base_folder, loss.base_folder)
 
 
-def test_one_hopper_job_trains_the_hopper_fine_tune_on_the_card_its_clip_length_was_measured_on():
-  job = Path(HOPPER_JOB).read_text()
-
-  assert '#SBATCH --gres=gpu:A100.80gb:1' in job.splitlines()
-  assert HOPPER_CONFIG in job
+def sbatch_options(path) -> dict:
+  return dict(line[len('#SBATCH '):].split('#')[0].strip().split('=', 1)
+              for line in Path(path).read_text().splitlines() if line.startswith('#SBATCH --'))
 
 
-def test_one_hopper_job_asks_for_more_host_memory_than_its_clip_length_was_measured_to_use():
-  opt = parsed_options(HOPPER_CONFIG)
-  [mem] = [line.split('=')[1].split()[0] for line in Path(HOPPER_JOB).read_text().splitlines()
-           if line.startswith('#SBATCH --mem=')]
+# #82: an H100 step at clip 40 was not measured (contrib-H100 jobs waited days on priority), so each run trains data
+# parallel on 2 A100 80GB, the card its clip length was measured on, on gpuq, which does not preempt. Hopper allows 8
+# A100 80GB per user: the four runs of the 2x2 at 2 each use all of them.
+GPUS_PER_RUN = 2
+A100_80GB_PER_USER, RUNS = 8, 4
+
+
+def test_one_hopper_job_trains_the_hopper_fine_tune_on_two_of_the_cards_its_clip_length_was_measured_on():
+  options = sbatch_options(HOPPER_JOB)
+
+  assert (options['--partition'], options['--qos']) == ('gpuq', 'gpu')
+  assert options['--gres'] == f'gpu:A100.80gb:{GPUS_PER_RUN}'
+  assert RUNS * GPUS_PER_RUN <= A100_80GB_PER_USER
+  assert HOPPER_CONFIG in Path(HOPPER_JOB).read_text()
+
+
+# Host memory of a run on 2 A100 80GB at clip 40 (check job 4357202, 4 training and 1 per validation set DataLoader
+# workers per GPU, all three cells): 81.5 GB at its peak, Slurm's figure for the job's memory. sacct's MaxRSS (231 GiB)
+# counts the pages the workers share with their training process once per process. A100.80gb nodes have 488 GiB for
+# their 4 cards.
+HOST_PEAK_2GPU_GIB = 81.5
+A100_80GB_NODE_GIB, A100_80GB_PER_NODE = 488, 4
+
+
+def dataloader_workers(opt) -> int:
+  """DataLoader workers per training process: the training set's and one pool per validation set."""
+  return (opt.train_loader_params['kwargs']['dataloader_kwargs']['num_workers']
+          + sum(p['kwargs']['dataloader_kwargs']['num_workers'] for p in opt.val_loader_params))
+
+
+def test_one_hopper_job_asks_for_the_host_memory_a_run_was_measured_to_use_with_headroom_and_no_more():
+  mem = sbatch_options(HOPPER_JOB)['--mem']
 
   assert mem.endswith('G')
-  assert int(mem[:-1]) >= HOST_HEADROOM * HOST_PEAK_GIB[opt.clip_length]
+  # headroom for a 5-day run's workers touching more of the training process's pages than 8 steps did, but no
+  # request so large that it keeps a job from starting
+  assert HOST_HEADROOM * HOST_PEAK_2GPU_GIB <= int(mem[:-1]) <= 2 * HOST_PEAK_2GPU_GIB
+  # two runs of 2 GPUs share a node of 4
+  assert (A100_80GB_PER_NODE // GPUS_PER_RUN) * int(mem[:-1]) <= A100_80GB_NODE_GIB
+
+
+def test_one_hopper_job_has_a_cpu_for_each_training_process_and_each_of_its_workers():
+  opt = parsed_options(HOPPER_CONFIG)
+
+  assert int(sbatch_options(HOPPER_JOB)['--cpus-per-task']) >= GPUS_PER_RUN * (1 + dataloader_workers(opt))
+
+
+def test_validation_loads_clips_with_one_worker_per_set_on_hopper():
+  # a validation clip takes minutes on the GPU (383-415 s at 40 on 2 A100 80GB), so one worker per set keeps up
+  for val in parsed_options(HOPPER_CONFIG).val_loader_params:
+    assert val['kwargs']['dataloader_kwargs']['num_workers'] == 1
+
+
+# The step budget (#82), from the 2-GPU check job 4357202 (2 A100 80GB, clip 40, steps 2-8): a training step of the
+# temporal cell takes 71.4 s (the attention-off cells 48.5 s; the budget is set by the slowest cell, since all cells
+# share it), the same as #73's on one A100 80GB. Validating one clip of a set took 383-415 s on each GPU, loading the
+# clip included. Validation is split over the GPUs: each process scores max_val_steps clips of each set, at the same
+# time as the other. The temporal cell started training 7.5 min after torchrun, and its first step took 375 s.
+STEP_S, VALIDATION_CLIP_S = 71.4, 400
+STARTUP_S = 15 * 60  # environment, data index, model, the first step's warm-up
+JOB_S = 5 * 24 * 3600  # gpuq's limit: one job
+BUDGET_SHARE = 0.85  # slack for the estimates, checkpoint saves and slower nodes
+VALIDATION_POINTS = 15  # at least this many points on each validation curve
+CLIPS_PER_VALIDATION_SET = 10  # per pass, as #72 chose
+
+
+def run_seconds(opt) -> float:
+  passes = opt.max_train_steps // opt.eval_freq
+  validation_pass_s = len(opt.val_loader_params) * opt.max_val_steps * VALIDATION_CLIP_S
+  return STARTUP_S + opt.max_train_steps * STEP_S + passes * validation_pass_s
+
+
+@pytest.mark.parametrize('config', [HOPPER_CONFIG, HOPPER_TEMPORAL_LOSS_CONFIG])
+def test_a_hopper_run_trains_its_step_budget_with_its_validation_passes_inside_one_job(config):
+  opt = parsed_options(config)
+
+  assert opt.max_train_steps != 100_000  # the placeholder
+  assert run_seconds(opt) <= BUDGET_SHARE * JOB_S
+  # the budget isn't left mostly unused: another validation interval of steps would not fit
+  assert run_seconds(opt) + opt.eval_freq * STEP_S + len(opt.val_loader_params) * opt.max_val_steps * VALIDATION_CLIP_S > (
+      BUDGET_SHARE * JOB_S)
+
+
+def test_a_hopper_run_validates_often_enough_for_curves_on_the_same_clips_as_a_single_gpu_pass():
+  opt = parsed_options(HOPPER_CONFIG)
+
+  assert opt.max_train_steps % opt.eval_freq == 0  # the last step is validated
+  assert opt.max_train_steps // opt.eval_freq >= VALIDATION_POINTS
+  assert opt.early_eval == 0 and not opt.initial_eval
+  assert opt.max_val_steps * GPUS_PER_RUN == CLIPS_PER_VALIDATION_SET
+
+
+def test_a_hopper_run_saves_a_checkpoint_at_every_validated_step():
+  # checkpoints are chosen on held-out validation (#85), so each validated step needs its checkpoint; a resubmission
+  # after a failure then loses at most one validation interval
+  opt = parsed_options(HOPPER_CONFIG)
+
+  assert opt.eval_freq % opt.save_freq == 0
+  assert opt.save_freq * STEP_S <= 6 * 3600
+
+
+# The 2x2's attention-off cells on Multiface (#86): per-frame MATCH trained on the Hopper fine-tune's clips with only its
+# offset head training, trajectory smoothness loss off and on, so that every cell of the 2x2 has seen the same data.
+PER_FRAME_HOPPER_CONFIG = 'configs/match/train_match_clips_multiface_hopper.gin'
+PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG = 'configs/match/train_match_clips_multiface_temporal_loss_hopper.gin'
+AVA_PER_FRAME_CONFIG = 'configs/match/train_match_clips_temporal_loss.gin'
+
+
+def test_the_attention_off_cell_trains_only_per_frame_matchs_offset_head_at_its_lower_learning_rate():
+  temporal, opt, ava = (
+      parsed_options(HOPPER_CONFIG), parsed_options(PER_FRAME_HOPPER_CONFIG), parsed_options(AVA_PER_FRAME_CONFIG))
+
+  assert not opt.temporal  # no temporal attention
+  assert opt.train_offset_head_only  # spatial weights frozen but for the offset head; Sapiens is never trained
+  assert opt.fine_tune  # step 0 from the pretrained weights, not the pretrained run's optimizer and step
+  assert opt.optimizer == ava.optimizer  # Ava-256's per-frame-on-clips learning rate
+  assert opt.optimizer['lr'] < temporal.optimizer['lr']
+  assert opt.temporal_loss_weight == 0
+  assert opt.base_folder not in (temporal.base_folder, ava.base_folder)
+
+
+# what the 2x2's cells share: the data, clips and held-out subjects, both validation sets, the losses and the schedule
+SHARED_WITH_THE_TEMPORAL_CELLS = (
+    'clip_length', 'train_loader_params', 'val_loader_params', 'load_pretrained_model', 'load_pretrained_model_ckpt',
+    'grad_checkpoint', 'num_input_views', 'num_views', 'num_render_views', 'geom_only_steps', 'lpips_warmup_end',
+    'mesh_vert_weight', 'xyz_weight', 'l1_weight', 'ssim_weight', 'lpips_weight', 'noloss_masks', 'lr_scheduler',
+    'max_train_steps', 'save_freq', 'eval_freq', 'early_eval', 'early_eval_freq', 'max_val_steps', 'n_vissamples')
+
+
+def test_the_attention_off_cell_trains_on_the_temporal_cells_clips_data_and_schedule():
+  temporal, opt = parsed_options(HOPPER_CONFIG), parsed_options(PER_FRAME_HOPPER_CONFIG)
+  dataset = train_dataset(opt)
+
+  assert opt.clip_length == dataset['clip_length'] == 40 and dataset['clip_stride'] == 1
+  assert set(dataset['exclude_subjects']) == set(subset()['heldout_subjects'])
+  assert set(validation_sets(opt)) == {HELDOUT_VALIDATION, TRAINING_VALIDATION}
+  for k in SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(temporal, k), k
+
+
+# #82 chooses the step budget and the checkpoint and validation frequencies of the Multiface runs from H100 timings
+SET_BY_82 = {'Options.max_train_steps': 31_000, 'Options.save_freq': 1_500, 'Options.eval_freq': 3_000}
+
+
+@pytest.fixture
+def hopper_config_with_82s_choices(tmp_path, monkeypatch):
+  """A copy of the configs in which the temporal Hopper config sets SET_BY_82, parsed from there."""
+  import shutil
+  shutil.copytree('configs', tmp_path / 'configs')
+  (tmp_path / 'assets').symlink_to(Path('assets').resolve())
+  with open(tmp_path / HOPPER_CONFIG, 'a') as f:
+    f.write(''.join(f'\n{k} = {v}' for k, v in SET_BY_82.items()) + '\n')
+  monkeypatch.chdir(tmp_path)
+
+
+@pytest.mark.parametrize('config', [PER_FRAME_HOPPER_CONFIG, PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG],
+                         ids=['loss-off', 'loss-on'])
+def test_a_step_budget_and_frequencies_set_on_the_temporal_hopper_config_apply_to_both_attention_off_cells(
+    hopper_config_with_82s_choices, config):
+  opt = parsed_options(config)
+
+  assert (opt.max_train_steps, opt.save_freq, opt.eval_freq) == tuple(SET_BY_82.values())
+
+
+def test_the_attention_off_cell_with_the_trajectory_loss_adds_the_temporal_cells_30_fps_weight_and_nothing_else():
+  per_frame, opt, temporal_loss = (parsed_options(PER_FRAME_HOPPER_CONFIG),
+                                   parsed_options(PER_FRAME_HOPPER_TEMPORAL_LOSS_CONFIG),
+                                   parsed_options(HOPPER_TEMPORAL_LOSS_CONFIG))
+
+  assert opt.temporal_loss_weight == 2.5e-3 and opt.temporal_loss_rgb_weight == 1000.  # temporal_loss_multiface.gin
+  assert (opt.temporal_loss_weight, opt.temporal_loss_rgb_weight) == (
+      temporal_loss.temporal_loss_weight, temporal_loss.temporal_loss_rgb_weight)
+  for k in ('temporal', 'train_offset_head_only', 'fine_tune', 'optimizer') + SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(per_frame, k), k
+  for k in SHARED_WITH_THE_TEMPORAL_CELLS:
+    assert getattr(opt, k) == getattr(temporal_loss, k), k
+  assert opt.base_folder not in (per_frame.base_folder, temporal_loss.base_folder)

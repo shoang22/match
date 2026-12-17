@@ -1,0 +1,11 @@
+# Per-frame MATCH trained on Multiface clips on Hopper with the trajectory smoothness loss (#86): the 2x2's cell "temporal
+# attention off, trajectory smoothness loss on" (#42). From the repo root on Hopper:
+#   sbatch scripts/hopper/train_temporal_match_multiface.sbatch configs/match/train_match_clips_multiface_temporal_loss_hopper.gin
+#
+# configs/match/train_match_clips_multiface_hopper.gin (only the offset head trains, on the temporal Hopper config's
+# clips, data and schedule) plus the loss at its 30 fps weight (configs/match/temporal_loss_multiface.gin), the weight
+# of the temporal cell with the loss. Only the loss and the output folder (NAME) differ.
+
+include 'configs/match/train_match_clips_multiface_hopper.gin'
+include 'configs/match/temporal_loss_multiface.gin'
+NAME = 'match_clips_multiface_temporal_loss_hopper'

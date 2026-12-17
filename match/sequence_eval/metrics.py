@@ -76,20 +76,38 @@ def summarize(values_by_frame, higher_is_better, n_worst=N_WORST_FRAMES):
     }
 
 
+NO_FOREGROUND = 'the mask has no foreground pixels'
+
+
+def has_foreground(view) -> bool:
+    """False for a held-out view whose mask is empty, e.g. a blank frame of the Multiface release, whose mask the
+    dataset empties (#89): the image scores can't be computed there."""
+    return bool((view.mask > 0.5).any())
+
+
 class ImageMetrics:
     """Masked PSNR, SSIM and LPIPS of the prediction against the real image, per frame and held-out camera.
+
+    A view whose mask has no foreground (e.g. a blank frame of the Multiface release, whose dark pixels the dataset
+    takes out of the mask) can't be scored: its scores are nan, which the summary leaves out, and it is listed.
 
     JSON sections:
       'per_frame': {frame_id: {camera_id: {'psnr', 'ssim', 'lpips'}}}
       'summary': {camera_id: {metric: {'mean', 'worst_frames'}}}
+      'unscored_views': [{'frame', 'camera', 'reason'}]
     """
 
     def __init__(self):
         self.per_frame = {}
+        self.unscored = []
 
     def add_frame(self, ctx):
         scores = {}
         for camera, view in ctx.heldout.items():
+            if not has_foreground(view):
+                self.unscored.append({'frame': ctx.frame_id, 'camera': camera, 'reason': NO_FOREGROUND})
+                scores[camera] = {name: math.nan for name in IMAGE_METRICS}
+                continue
             scores[camera] = {name: m.fn(view.pred, view.real, view.mask) for name, m in IMAGE_METRICS.items()}
         self.per_frame[ctx.frame_id] = scores
 
@@ -101,7 +119,105 @@ class ImageMetrics:
                 name: summarize({f: s[camera][name] for f, s in self.per_frame.items()}, m.higher_is_better)
                 for name, m in IMAGE_METRICS.items()
             }
-        return {'per_frame': self.per_frame, 'summary': summary}
+        return {'per_frame': self.per_frame, 'summary': summary, 'unscored_views': self.unscored}
+
+
+class BlankViews:
+    """The views whose image is blank, a view that saw nothing (the Multiface release's all-black images, #89).
+
+    The dataset zeroes a blank input's UV map, so MATCH takes the texels' colours from the other inputs; a blank
+    held-out view has an empty mask, so ImageMetrics and ImageCoverage list it as unscored. Every frame is evaluated:
+    this section says which frames had fewer real inputs. It reads the batch's 'blank' and 'extra_blank' flags
+    (frames.SequenceFrames); a batch without them has no blank views.
+
+    JSON section 'blank_views':
+      'frames': frames evaluated; 'frames_with_blank_inputs': how many of them had a blank input view
+      'inputs': {frame_id: [camera_id]} blank input views; 'heldout': {frame_id: [camera_id]} blank held-out views
+    """
+
+    def __init__(self):
+        self.frames = 0
+        self.inputs, self.heldout = {}, {}
+
+    @staticmethod
+    def _blank_cameras(batch, prefix):
+        if prefix + 'blank' not in batch:
+            return []
+        cameras = [str(c) for c in batch[prefix + 'camera'][0].tolist()]
+        return [c for c, blank in zip(cameras, batch[prefix + 'blank'][0].tolist()) if blank]
+
+    def add_frame(self, ctx):
+        self.frames += 1
+        for listed, prefix in [(self.inputs, ''), (self.heldout, 'extra_')]:
+            blank = self._blank_cameras(ctx.batch, prefix)
+            if blank:
+                listed[ctx.frame_id] = blank
+
+    def finish(self):
+        return {'blank_views': {'frames': self.frames, 'frames_with_blank_inputs': len(self.inputs),
+                                'inputs': self.inputs, 'heldout': self.heldout}}
+
+
+class ImageCoverage:
+    """How much of each held-out view's mask MATCH's Gaussians cover, and the image quality where they do (#80).
+
+    A mask pixel is covered where the render's opacity is at least COVERED_OPACITY. Uncovered mask pixels show the
+    white render background against whatever the real image has there (shoulders, hair beyond the head, studio
+    background inside the mask), so they cost nearly the full error whatever the Gaussians look like. Read the masked
+    image quality (ImageMetrics) of two checkpoints together with this split: a change in `uncovered` is a change in
+    what the Gaussians reach, a change in `psnr_covered` one in how they render what they reach.
+
+    JSON section 'coverage':
+      'covered_opacity': the threshold
+      'per_frame': {frame_id: {camera_id: {'uncovered', 'uncovered_error_share', 'psnr_covered'}}}
+        uncovered: fraction of the mask's pixels that are not covered
+        uncovered_error_share: their share of the masked squared error (0 if there is no error)
+        psnr_covered: masked PSNR over the covered mask pixels (nan if none)
+      'summary': {camera_id: {score: {'mean', 'worst_frames'}}}
+      'unscored_views': [{'frame', 'camera', 'reason'}]: views with an empty mask, whose scores are nan (as in
+        ImageMetrics)
+    """
+    COVERED_OPACITY = 0.5
+    HIGHER_IS_BETTER = {'uncovered': False, 'uncovered_error_share': False, 'psnr_covered': True}
+
+    def __init__(self):
+        self.per_frame = {}
+        self.unscored = []
+
+    def _scores(self, view):
+        if view.alpha is None:
+            raise ValueError(f'Held-out view of camera {view.camera_id} has no rendered opacity (HeldOutView.alpha)')
+        mask = view.mask.float().reshape(view.alpha.shape) > 0.5
+        covered = view.alpha >= self.COVERED_OPACITY
+        squared_error = ((view.pred.float() - view.real.float()) ** 2).mean(dim=0, keepdim=True)
+        uncovered = mask & ~covered
+        total_error = squared_error[mask].sum().item()
+        scores = {
+            'uncovered': uncovered.sum().item() / mask.sum().item(),
+            'uncovered_error_share': squared_error[uncovered].sum().item() / total_error if total_error else 0.0,
+        }
+        covered_error = squared_error[mask & covered]
+        mse = covered_error.mean().item() if covered_error.numel() else math.nan
+        scores['psnr_covered'] = math.inf if mse == 0 else -10.0 * math.log10(mse) if math.isfinite(mse) else math.nan
+        return scores
+
+    def add_frame(self, ctx):
+        scores = {}
+        for camera, view in ctx.heldout.items():
+            if not has_foreground(view):
+                self.unscored.append({'frame': ctx.frame_id, 'camera': camera, 'reason': NO_FOREGROUND})
+                scores[camera] = {name: math.nan for name in self.HIGHER_IS_BETTER}
+                continue
+            scores[camera] = self._scores(view)
+        self.per_frame[ctx.frame_id] = scores
+
+    def finish(self):
+        cameras = list(next(iter(self.per_frame.values())).keys()) if self.per_frame else []
+        summary = {camera: {name: summarize({f: s[camera][name] for f, s in self.per_frame.items()}, higher)
+                            for name, higher in self.HIGHER_IS_BETTER.items()}
+                   for camera in cameras}
+        return {'coverage': {'covered_opacity': self.COVERED_OPACITY, 'per_frame': self.per_frame,
+                             'summary': summary, 'unscored_views': self.unscored}}
 
 
 class TemporalMetrics:

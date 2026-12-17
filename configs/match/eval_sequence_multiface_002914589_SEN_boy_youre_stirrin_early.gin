@@ -1,0 +1,24 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/match/eval_sequence.py --gin_configs configs/match/eval_sequence_multiface_002914589_SEN_boy_youre_stirrin_early.gin
+# On Hopper: scripts/hopper/eval_multiface_baseline.sbatch runs it with the other three Multiface eval sequences (#79).
+# Sequence evaluation on a training subject, for the gap between training and held-out metrics (#77): subject
+# 002914589's SEN_boy_youre_stirrin_early_a_sleepy_voice_said, all 136 frames, a sentence the Multiface fine-tune trains
+# on. Not the subject's other sentence, SEN_however_a_boys_lively_eyes_might_rove: the release's images of it are blank
+# (all black) for held-out camera 400016 at its last frame and for input camera 400027 at its last 5 frames; this one
+# has no blank image on any of the 15 cameras. The held-out views are the subject's 3 spare cameras, which the
+# fine-tune never sees: its training clips use only the 12 cameras of the camera-angle slots. 002914589 is also the
+# smoke-test subject, and its images are on the local disk as well as on Hopper. Everything else (data, metrics,
+# outputs, TEMPORAL and MODEL_PATH bindings for a temporal checkpoint) is the included 8870559 config's.
+
+include 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
+NAME = 'eval_sequence-multiface-002914589-SEN_boy_youre_stirrin_early'
+OUT_DIR = 'experiments/match/eval_sequence/multiface_002914589_SEN_boy_youre_stirrin_early'
+SUBJECT = '002914589'
+SEGMENT = 'SEN_boy_youre_stirrin_early_a_sleepy_voice_said'
+
+# Held-out cameras (never inputs; the run checks every frame): the subject's 3 spare cameras in
+# configs/data/multiface_subset.json, with their exact [az, el] in degrees from the subject's head.
+#   400013 [-6.2, 11.5]   interpolating, closest to frontal, so it is the fixed novel viewpoint
+#   400016 [15.8, 11.3]   interpolating
+#   400042 [58.6, -0.6]   extrapolating
+HELDOUT_CAMERA_IDS = ['400016', '400013', '400042']
+HELDOUT_CAMERA_ANGLES = [[15.8, 11.3], [-6.2, 11.5], [58.6, -0.6]]

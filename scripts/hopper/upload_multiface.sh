@@ -10,18 +10,12 @@
 #   scripts/hopper/upload_multiface.sh <user>@hopper.orc.gmu.edu [<root>]
 #
 # Rerunnable: files are compared by checksum and only changed ones are sent, so after regenerating masks or TEMPEH
-# predictions, rerun it to update Hopper. Nothing is deleted on Hopper. Uploaded files get the upload time as their
-# modification time, so scratch purges by age don't take them.
-#
-# It rides an SSH connection that is already open and never logs in itself (no Duo push): open one with the hopper
-# skill's `hop open`, or set HOPPER_CONTROL_PATH to your own ControlMaster socket.
+# predictions, rerun it to update Hopper. Nothing is deleted on Hopper. It needs an open SSH connection (`hop open`):
+# see upload_paths.sh. The TCE049 sequence evals' data comes with upload_tce049.sh.
 set -euo pipefail
 
 target=${1:?usage: $0 <user>@hopper.orc.gmu.edu [<root>]}
 root=${2:-/scratch/${target%%@*}/match}
-control_path=${HOPPER_CONTROL_PATH:-$HOME/.ssh/cm-hopper}
-ssh_opts="-o ControlPath=$control_path -o ControlMaster=no -o BatchMode=yes"
-cd "$(git rev-parse --show-toplevel)"
 
 UPLOADS=(
   data/sapiens_masks/multiface
@@ -40,16 +34,4 @@ UPLOADS=(
   assets/flame/mapping_ava2flame.npz
   assets/flame/vertex_groups.json
 )
-
-for path in "${UPLOADS[@]}"; do
-  [ -e "$path" ] || { echo "missing $path in $(pwd)" >&2; exit 1; }
-done
-# shellcheck disable=SC2086
-ssh $ssh_opts "$target" "mkdir -p $(printf "'$root/%s' " "${UPLOADS[@]%/*}")"
-for path in "${UPLOADS[@]}"; do
-  echo "== $path"
-  # data/ and assets/ may be symlinks (worktrees), so send the resolved path's contents
-  src=$(realpath "$path")
-  [ -d "$src" ] && src="$src/"
-  rsync -rl --checksum --info=stats1 -e "ssh $ssh_opts" "$src" "$target:$root/$path"
-done
+exec bash "$(dirname "$0")/upload_paths.sh" "$target" "$root" "${UPLOADS[@]}"

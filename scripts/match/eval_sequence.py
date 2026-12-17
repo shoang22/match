@@ -168,7 +168,12 @@ def build_metric_collectors(plan, jitter_region: seq_metrics.TexelRegion = None,
     image_quality = (seq_metrics.ImageMetrics() if plan.heldout_camera_ids
                      else seq_metrics.ImageQualityNotComputed(plan.fixed_view_camera))
     # RAFT for the temporal metrics runs on the CPU (~2.5 s per pair): the model still holds the GPU.
-    collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region)]
+    # BlankViews: the frames whose inputs or held-out views include a blank image (#89)
+    collectors = [image_quality, seq_metrics.TemporalMetrics(device='cpu'), seq_metrics.GeometricJitter(jitter_region),
+                  seq_metrics.BlankViews()]
+    if plan.heldout_camera_ids:
+        # what the masked image quality is made of: the mask MATCH's Gaussians don't reach, and the quality where they do
+        collectors.insert(1, seq_metrics.ImageCoverage())
     if correspondence is not None:
         collectors.append(correspondence)
     check = None
@@ -299,12 +304,16 @@ def run_frames(runner, plan, predictor, panels, collectors, video, preview):
     return input_cameras
 
 
-def write_outputs(out_dir, video, preview, metrics):
-    """Finishes the files of the run. Configs are copied at the start of the run."""
+def write_outputs(out_dir, video, preview, metrics, meter: seq_outputs.ResourceMeter = None):
+    """Finishes the files of the run. Configs are copied at the start of the run. The plots and metrics.json come
+    first, so the scores are kept if a video fails to encode (#79). With a meter, metrics.json gets the run's wall
+    time and peak GPU memory up to here (video encoding not included)."""
+    metrics['plots'] = seq_plots.write_metric_plots(out_dir, metrics)
+    if meter is not None:
+        metrics.update(meter.section())
+    seq_outputs.write_metrics_json(out_dir, metrics)
     video.finish()
     preview.finish()
-    metrics['plots'] = seq_plots.write_metric_plots(out_dir, metrics)
-    seq_outputs.write_metrics_json(out_dir, metrics)
 
 
 @gin.configurable()
@@ -324,6 +333,8 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
         raise ValueError('Set exactly one of eval_sequence.heldout_camera_ids and '
                          'eval_sequence.fixed_view_input_camera (the input camera of a flicker-only run), got '
                          f'{heldout_camera_ids} and {fixed_view_input_camera!r}')
+    # wall time and peak GPU memory from here on (metrics.json's 'resources' section)
+    meter = seq_outputs.ResourceMeter(torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu'))
     # fails before anything is loaded or written
     sequence = load_sequence(opt, heldout_camera_ids, fixed_view_input_camera)
     capture = sequence.capture
@@ -351,7 +362,8 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
     preview = seq_outputs.GridVideoWriter(out_dir, n_frames=len(sequence), fps=preview_fps,
                                           name=seq_outputs.PREVIEW_VIDEO)
     predictor = build_predictor(runner)
-    input_cameras = run_frames(runner, plan, predictor, panels, collectors, video, preview)
+    with meter.timed('frames'):
+        input_cameras = run_frames(runner, plan, predictor, panels, collectors, video, preview)
 
     metrics = {
         'model': {'path': opt.load_pretrained_model, 'checkpoint': runner.pretrained_model_iter},
@@ -368,12 +380,14 @@ def eval_sequence(opt: Options, out_dir: str = None, heldout_camera_ids: list = 
         'preview': {'file': seq_outputs.PREVIEW_VIDEO, 'fps': preview_fps, 'n_frames': len(sequence),
                     'output_frames': list(sequence.frame_ids)},
     }
-    for source, sections in [(predictor, predictor.metrics())] + [(c, c.finish()) for c in collectors]:
+    with meter.timed('finish_metrics'):  # e.g. RAFT on the CPU for the temporal metrics
+        finished = [(predictor, predictor.metrics())] + [(c, c.finish()) for c in collectors]
+    for source, sections in finished:
         clash = set(sections) & set(metrics)
         if clash:
             raise KeyError(f'{type(source).__name__} returned metrics sections that already exist: {clash}')
         metrics.update(sections)
-    write_outputs(out_dir, video, preview, metrics)
+    write_outputs(out_dir, video, preview, metrics, meter)
     runner.logger.info(f'Wrote {out_dir / seq_outputs.GRID_VIDEO}, {out_dir / seq_outputs.PREVIEW_VIDEO}, '
                        f'{out_dir / seq_outputs.METRICS_JSON} and plots {metrics["plots"]}')
     runner.graceful_exit(0)

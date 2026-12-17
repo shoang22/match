@@ -1,11 +1,14 @@
 """Output writing of the sequence evaluation run: video timing, grid video, metrics JSON and config copies."""
+import contextlib
 import json
 import math
+import time
 from fractions import Fraction
 from pathlib import Path
 
 import gin
 import numpy as np
+import torch
 from PIL import Image
 
 from match.utils.camera_sweep_util import frames_to_video
@@ -56,6 +59,43 @@ def output_frame_schedule(frame_ids, fps, capture_fps):
     return schedule
 
 
+class ResourceMeter:
+    """What the run costs, from its creation to `section()`: wall time, the time of parts run under `timed(name)`, and
+    peak GPU memory (allocated by tensors, and reserved by PyTorch's caching allocator) on `device`. Resets the
+    device's peak memory statistics when created.
+
+    metrics.json section 'resources': {'gpu': device name or None on the CPU, 'wall_time_s', 'timed_s': {name: s},
+    'peak_allocated_gib', 'peak_reserved_gib' (None on the CPU)}.
+    """
+
+    def __init__(self, device: torch.device, clock=time.perf_counter):
+        self.device = torch.device(device)
+        self.clock = clock
+        self.cuda = self.device.type == 'cuda'
+        if self.cuda:
+            torch.cuda.reset_peak_memory_stats(self.device)
+        self.start = clock()
+        self.timed_s = {}
+
+    @contextlib.contextmanager
+    def timed(self, name):
+        start = self.clock()
+        try:
+            yield
+        finally:
+            self.timed_s[name] = self.timed_s.get(name, 0.0) + self.clock() - start
+
+    def section(self) -> dict:
+        gib = 2 ** 30
+        return {'resources': {
+            'gpu': torch.cuda.get_device_name(self.device) if self.cuda else None,
+            'wall_time_s': self.clock() - self.start,
+            'timed_s': dict(self.timed_s),
+            'peak_allocated_gib': torch.cuda.max_memory_allocated(self.device) / gib if self.cuda else None,
+            'peak_reserved_gib': torch.cuda.max_memory_reserved(self.device) / gib if self.cuda else None,
+        }}
+
+
 class GridVideoWriter:
     """Collects grid frames as JPEGs and encodes them into a video. Frames must be written for every index."""
 
@@ -74,7 +114,7 @@ class GridVideoWriter:
         written = sorted(self.frames_dir.glob('*.jpg'))
         if len(written) != self.n_frames:
             raise RuntimeError(f'{self.video_path}: expected {self.n_frames} frames, got {len(written)} in {self.frames_dir}')
-        frames_to_video(self.frames_dir, self.video_path, fps=self.fps, pix_fmt=VIDEO_PIX_FMT)
+        self.encoder = frames_to_video(self.frames_dir, self.video_path, fps=self.fps, pix_fmt=VIDEO_PIX_FMT)
         return self.video_path
 
 
