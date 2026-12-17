@@ -29,6 +29,7 @@ COST = HOPPER / 'eval_temporal_init_cost.sbatch'
 TCE049 = HOPPER / 'eval_tce049.sbatch'
 TCE049_BASELINE = HOPPER / 'eval_tce049_baseline.sbatch'
 TCE049_TEMPORAL = HOPPER / 'eval_tce049_temporal_init.sbatch'
+ATTENTION_OFF = HOPPER / 'eval_multiface_2x2_attention_off.sbatch'
 HOPPER_TRAINING_CONFIG = 'configs/match/train_temporal_match_multiface_hopper.gin'
 EVAL_8870559 = 'configs/match/eval_sequence_multiface_SEN_a_good_morrow.gin'
 # the four Multiface eval sequences (tests/test_multiface_sequence_eval.py checks what each evaluates)
@@ -482,3 +483,67 @@ def test_the_job_leaves_behind_a_build_lock_another_job_holds_in_the_shared_buil
     assert result.returncode == 0, result.stderr
     assert (tmp_path / 'home/gsplat_files').read_text().split() == ['gsplat_cuda.so']
     assert (so.parent / 'lock').exists()
+
+
+# --- the 2x2's attention-off runs (#86) on the four Multiface eval sequences ---
+
+# the two full runs (4357965, 4357966) and the checkpoint chosen on multiface_val
+ATTENTION_OFF_RUNS = ['experiments/match/match_clips_multiface_2x2',
+                      'experiments/match/match_clips_multiface_temporal_loss_2x2']
+ATTENTION_OFF_CKPT = 3500
+
+
+def attention_off_task(run_job, task):
+    result, (call,), alloc = run_job(ATTENTION_OFF, SLURM_ARRAY_TASK_ID=str(task))
+    assert result.returncode == 0, result.stderr
+    (config,), bindings = gin_args(call)
+    return config, bindings, alloc
+
+
+def attention_off_tasks():
+    return range(len(ATTENTION_OFF_RUNS) * len(MULTIFACE_CONFIGS))
+
+
+def test_the_attention_off_job_runs_each_runs_chosen_checkpoint_on_every_multiface_eval_sequence(run_job):
+    pairs = []
+    for task in attention_off_tasks():
+        config, bindings, _ = attention_off_task(run_job, task)
+        pairs.append((binding(bindings, 'MODEL_PATH').strip("'"), config))
+        assert int(binding(bindings, 'CKPT')) == ATTENTION_OFF_CKPT
+
+    assert sbatch_option(ATTENTION_OFF, 'array') == f'0-{len(pairs) - 1}'
+    assert sorted(pairs) == sorted((run, config) for run in ATTENTION_OFF_RUNS for config in MULTIFACE_CONFIGS)
+
+
+def test_the_attention_off_job_evaluates_per_frame_as_the_baseline_does(run_job):
+    for task in attention_off_tasks():
+        _, bindings, alloc = attention_off_task(run_job, task)
+        assert binding(bindings, 'TEMPORAL') in (None, 'False')  # per-frame MATCH: the cells train without attention
+        assert binding(bindings, 'INFERENCE_MODE') is None
+        assert alloc == ['unset']
+
+
+def test_the_attention_off_job_writes_each_task_to_its_own_new_folder_named_for_its_run_and_checkpoint(run_job):
+    out_dirs = []
+    for task in attention_off_tasks():
+        _, bindings, _ = attention_off_task(run_job, task)
+        out_dir = binding(bindings, 'OUT_DIR').strip("'")
+        run = binding(bindings, 'MODEL_PATH').strip("'").rsplit('/', 1)[1]
+        assert out_dir.startswith('experiments/match/eval_sequence/')
+        assert run in out_dir and f'{ATTENTION_OFF_CKPT:06d}' in out_dir
+        assert 'ticket79_baseline' not in out_dir
+        out_dirs.append(out_dir)
+
+    assert len(set(out_dirs)) == len(out_dirs)
+
+
+def test_the_attention_off_job_refuses_an_array_task_it_has_nothing_for(run_job):
+    result, calls, _ = run_job(ATTENTION_OFF, SLURM_ARRAY_TASK_ID=str(len(attention_off_tasks())))
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+def test_the_attention_off_job_runs_on_the_baselines_card():
+    for option in ('partition', 'gres', 'mem', 'time'):
+        assert sbatch_option(ATTENTION_OFF, option) == sbatch_option(BASELINE, option), option
