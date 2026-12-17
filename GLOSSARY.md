@@ -51,9 +51,25 @@ Rendering a captured sequence from novel viewpoints, reproducing only what was c
 _Avoid_: animation, reenactment (those drive expressions that were never captured)
 
 **Canonical texture**:
-One Gaussian texture for a whole captured sequence, holding the attributes that do not change over it; per-frame geometry moves its Gaussians in each frame.
+One Gaussian texture for a whole captured sequence, holding each texel's **material**. Everything else about its Gaussians (geometry, opacity, **shading**, **colour residual**) is given per frame.
 _Avoid_: template texture, reference texture
 
+**Material**:
+A texel's colour that holds across a sequence, as seen under the capture's fixed lighting. It is not albedo: shading from the capture lights is baked in, to be factored out only if relighting is added.
+_Avoid_: albedo (until factored), appearance
+
+**Shading**:
+A per-frame grey-level multiplier on a texel's **material**: it brightens or darkens the colour without changing its hue, as a shadow or a fold does.
+_Avoid_: lighting, brightness
+
+**Colour residual**:
+A per-frame colour added after **shading**, for what material and shading cannot show, such as teeth appearing behind planar mouth faces. Training penalises its size, so it stays near zero where the material suffices.
+_Avoid_: delta colour, colour offset
+
+**Planar face**:
+A flat mesh triangle that spans an opening with no geometry behind it, such as the mouth or an eye opening. A texel on one shows whatever lies behind the opening in each frame, not a fixed spot of a surface.
+_Avoid_: mouth plane, eye plane
+
 **Persistent Gaussian**:
-A Gaussian whose identity and time-independent attributes hold across a sequence, so only its per-frame geometry changes. Each texel of a **canonical texture** is one. A per-frame MATCH texel is not: every one of its attributes is predicted afresh each frame.
+A Gaussian whose identity and **material** hold across a sequence, while its geometry, opacity, **shading** and **colour residual** change per frame. Each texel of a **canonical texture** is one. A per-frame MATCH texel is not: every one of its attributes is predicted afresh each frame.
 _Avoid_: tracked Gaussian
