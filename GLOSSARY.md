@@ -16,8 +16,12 @@ _Avoid_: 2D flow loss, optical flow loss
 A penalty comparing each texel's 3D motion with a target triangulated beforehand from several cameras' 2D optical flow.
 _Avoid_: 3D optical flow loss, triangulated flow loss
 
+**Template flow loss**:
+A penalty comparing, along a camera's 2D optical flow between two frames, the **template points** rendered at the two ends of the flow. It is zero when the texels covering a spot of skin in one frame cover it in the next.
+_Avoid_: UV flow loss, canonical flow loss, label loss
+
 **Flow loss**:
-Either the rendered-flow loss or the scene-flow loss, when the distinction doesn't matter.
+The rendered-flow loss, the scene-flow loss or the **template flow loss**, when the distinction doesn't matter.
 
 ## Motion errors
 
@@ -73,3 +77,11 @@ _Avoid_: mouth plane, eye plane
 **Persistent Gaussian**:
 A Gaussian whose identity and **material** hold across a sequence, while its geometry, opacity, **shading** and **colour residual** change per frame. Each texel of a **canonical texture** is one. A per-frame MATCH texel is not: every one of its attributes is predicted afresh each frame.
 _Avoid_: tracked Gaussian
+
+**Template point**:
+A texel's fixed position on the template mesh. Unlike its per-frame position, it never changes, so it identifies the texel in 3D without the cuts of the UV layout.
+_Avoid_: label, canonical position
+
+**Temporal context**:
+Anything that lets a frame's outputs depend on other frames according to their order in time, such as temporal attention between the frames of a window. Pooling into a **canonical texture** ignores order, so it is not temporal context.
+_Avoid_: temporal information
