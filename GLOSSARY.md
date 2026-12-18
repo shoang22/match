@@ -32,6 +32,10 @@ _Avoid_: following, swimming
 **Accumulated drift**:
 Our own sliding metric, not one from the literature: per texel and held-out camera, the sum over a clip's frame pairs of the texel's signed difference between its rendered motion and the optical flow, in mm. Steady creep adds up even when each pair's difference is below flow noise; noise that changes sign cancels.
 
+**Jitter**:
+High-frequency shake of a texel's position from frame to frame, measured as the size of its second difference over time (acceleration), |x[t+1] − 2x[t] + x[t−1]|. Steady motion and slow drift don't count.
+_Avoid_: standard deviation over frames (that also counts slow drift)
+
 **Correspondence error**:
 The distance between a texel's predicted position and the registered-mesh position of the spot it is assigned to, at one frame.
 _Avoid_: identity error
