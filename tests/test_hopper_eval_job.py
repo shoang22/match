@@ -547,3 +547,89 @@ def test_the_attention_off_job_refuses_an_array_task_it_has_nothing_for(run_job)
 def test_the_attention_off_job_runs_on_the_baselines_card():
     for option in ('partition', 'gres', 'mem', 'time'):
         assert sbatch_option(ATTENTION_OFF, option) == sbatch_option(BASELINE, option), option
+
+
+# --- the 2x2's fine-tuned checkpoints: TCE049 no-regression check, and the attention-on loss cell on Multiface ---
+
+TCE049_ATTENTION_OFF = HOPPER / 'eval_tce049_2x2_attention_off.sbatch'
+TEMPORAL_LOSS_MULTIFACE = HOPPER / 'eval_multiface_2x2_temporal_loss.sbatch'
+TEMPORAL_LOSS_TCE049 = HOPPER / 'eval_tce049_2x2_temporal_loss.sbatch'
+TEMPORAL_LOSS_RUN = 'experiments/match/temporal_match_multiface_temporal_loss_2x2'
+TEMPORAL_LOSS_CKPT = 1000  # lowest multiface_val loss of 4357964
+N_TCE049 = 1 + len(WINDOWS)
+
+
+def segment_of(bindings):
+    return binding(bindings, 'OUT_DIR').strip("'").rsplit('/', 1)[1]
+
+
+def test_the_tce049_attention_off_job_runs_each_runs_chosen_checkpoint_on_every_tce049_sequence(run_job):
+    seen, baseline_sequences = [], [tce049_task(run_job, t, 'out')[:2] for t in range(N_TCE049)]
+    for task in range(len(ATTENTION_OFF_RUNS) * N_TCE049):
+        config, bindings, alloc = tce049_task(run_job, task, job=TCE049_ATTENTION_OFF)
+        run = binding(bindings, 'MODEL_PATH').strip("'")
+        assert int(binding(bindings, 'CKPT')) == ATTENTION_OFF_CKPT
+        assert binding(bindings, 'TEMPORAL') in (None, 'False') and alloc == ['unset']
+        out_dir = binding(bindings, 'OUT_DIR').strip("'")
+        assert run.rsplit('/', 1)[1] in out_dir and f'{ATTENTION_OFF_CKPT:06d}' in out_dir and 'tce049' in out_dir
+        # the same sequence, with the same window and diagnostics, as eval_tce049.sbatch's task for it
+        same = lambda b: {x for x in b if not x.startswith('OUT_DIR = ')}  # all but where it writes
+        assert any(config == c and same(b) <= same(bindings) for c, b in baseline_sequences)
+        seen.append((run, segment_of(bindings)))
+
+    assert sbatch_option(TCE049_ATTENTION_OFF, 'array') == f'0-{len(seen) - 1}'
+    assert len(set(seen)) == len(seen) == len(ATTENTION_OFF_RUNS) * N_TCE049
+    for option in ('partition', 'gres', 'mem', 'time'):
+        assert sbatch_option(TCE049_ATTENTION_OFF, option) == sbatch_option(TCE049_BASELINE, option), option
+
+
+def test_the_tce049_attention_off_job_refuses_an_array_task_it_has_nothing_for(run_job):
+    result, calls, _ = run_job(TCE049_ATTENTION_OFF, SLURM_ARRAY_TASK_ID=str(len(ATTENTION_OFF_RUNS) * N_TCE049))
+
+    assert result.returncode != 0
+    assert calls == []
+
+
+def temporal_loss_bindings_ok(bindings, alloc):
+    assert binding(bindings, 'TEMPORAL') == 'True'
+    assert int(binding(bindings, 'Options.clip_length')) == 40  # the run's frame slots
+    assert binding(bindings, 'MODEL_PATH').strip("'") == TEMPORAL_LOSS_RUN
+    assert int(binding(bindings, 'CKPT')) == TEMPORAL_LOSS_CKPT
+    assert binding(bindings, 'INFERENCE_MODE') is None  # sliding, the default for a temporal checkpoint
+    assert alloc == ['expandable_segments:True']
+    out_dir = binding(bindings, 'OUT_DIR').strip("'")
+    assert out_dir.startswith('experiments/match/eval_sequence/')
+    assert 'temporal_match_multiface_temporal_loss_2x2' in out_dir and f'{TEMPORAL_LOSS_CKPT:06d}' in out_dir
+    return out_dir
+
+
+def test_the_temporal_loss_multiface_job_runs_its_checkpoint_on_every_multiface_eval_sequence(run_job):
+    configs, out_dirs = [], set()
+    for task in range(len(MULTIFACE_CONFIGS)):
+        result, (call,), alloc = run_job(TEMPORAL_LOSS_MULTIFACE, SLURM_ARRAY_TASK_ID=str(task))
+        assert result.returncode == 0, result.stderr
+        (config,), bindings = gin_args(call)
+        configs.append(config)
+        out_dirs.add(temporal_loss_bindings_ok(bindings, alloc))
+
+    assert sbatch_option(TEMPORAL_LOSS_MULTIFACE, 'array') == f'0-{len(MULTIFACE_CONFIGS) - 1}'
+    assert sorted(configs) == sorted(MULTIFACE_CONFIGS) and len(out_dirs) == len(configs)
+    result, calls, _ = run_job(TEMPORAL_LOSS_MULTIFACE, SLURM_ARRAY_TASK_ID=str(len(MULTIFACE_CONFIGS)))
+    assert result.returncode != 0 and calls == []
+
+
+def test_the_temporal_loss_tce049_job_runs_its_checkpoint_on_every_tce049_sequence(run_job):
+    segments = set()
+    for task in range(N_TCE049):
+        _, bindings, alloc = tce049_task(run_job, task, job=TEMPORAL_LOSS_TCE049)
+        out_dir = temporal_loss_bindings_ok(bindings, alloc)
+        assert 'tce049' in out_dir
+        segments.add(segment_of(bindings))
+
+    assert sbatch_option(TEMPORAL_LOSS_TCE049, 'array') == f'0-{N_TCE049 - 1}'
+    assert len(segments) == N_TCE049
+
+
+@pytest.mark.parametrize('job', [TEMPORAL_LOSS_MULTIFACE, TEMPORAL_LOSS_TCE049], ids=lambda j: j.name)
+def test_the_temporal_loss_jobs_run_on_one_a100_80_gb_card(job):
+    assert (sbatch_option(job, 'partition'), sbatch_option(job, 'gres')) == ('gpuq', 'gpu:A100.80gb:1')
