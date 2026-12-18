@@ -394,13 +394,21 @@ class CorrespondenceError:
     areas: the face areas to average over, each a (L,) texel mask.
     registered_frames: optional (ctx) -> (L, 3, 3) orthonormal frame of every masked texel's registered-mesh
       triangle at the frame, rows (tangent 1, tangent 2, normal) in the Gaussians' coordinates.
+    position_key: the Gaussians' key of the position scored: 'xyz', the final position, or 'tempeh_xyz', its TEMPEH
+      part (the coarse surface point at the texel, MatchModel.forward_gaussians(return_tempeh_xyz=True)), to tell the
+      coarse mesh's error from what MATCH's offset adds (#99).
+    section: the metrics.json key of the section, so collectors of different positions can run side by side.
 
-    JSON section 'correspondence_error':
+    JSON section `section` ('correspondence_error' by default):
       'units': 'mm'
+      'position': position_key
       'frame': 'local' (with registered_frames) or 'world', the coordinates e is taken in
       'areas': {area: {'n_texels'}}
       'per_frame': {frame_id: {area: mean distance}}
       'summary': {area: {'mean', 'worst_frames'}}, highest error first
+      'per_frame_split', local frame only: {frame_id: {area: {'tangential_mm': mean over the area's texels of |e|
+        along the surface, 'normal_mm': mean of |e| along the normal, 'median_mm': median distance}}}
+      'summary_split', local frame only: {area: {'tangential_mm', 'normal_mm', 'median_mm'}}, means over the frames
       'motion': per pair, |e_t - e_{t-1}| over the area's texels: MATCH's motion minus the registered mesh's, in 3D
         {'per_pair': {frame_id: {'previous_frame', 'areas': {area: {'median_mm', 'mean_mm'}}}},
          'summary': {area: {'median_mm': median over pairs of each pair's median, 'mean_mm': mean of the means}}}
@@ -414,14 +422,20 @@ class CorrespondenceError:
                 'summary': {area: {'drift_mm', 'random_walk_mm', 'drift_over_random_walk'}}}
       'bias_and_jitter': {area: {'bias_mm': mean over texels of |mean over frames of e|,
                                  'jitter_mm': mean over texels of the RMS of e about that mean}}
-        In the local frame also 'tangential_jitter_mm' and 'normal_jitter_mm'.
+        In the local frame also 'tangential_jitter_mm' and 'normal_jitter_mm', and 'tangential_bias_mm' and
+        'normal_bias_mm', the bias's parts along the surface and along the normal.
     """
 
-    def __init__(self, registered_positions: Callable, areas: list, registered_frames: Callable = None):
+    def __init__(self, registered_positions: Callable, areas: list, registered_frames: Callable = None,
+                 position_key: str = 'xyz', section: str = 'correspondence_error'):
         self.registered_positions = registered_positions
         self.registered_frames = registered_frames
         self.areas = areas
+        self.position_key = position_key
+        self.section = section
         self.per_frame = {}
+        self.per_frame_split = {}
+        self.distance_sum = None  # (L,), each texel's distance summed over the frames
         self.per_pair_by_step = {step: {} for step in MOTION_STEPS}
         self.per_pair = self.per_pair_by_step[1]
         self.n_frames = 0
@@ -433,7 +447,7 @@ class CorrespondenceError:
         self.step_square_sum = None  # (L,), |e_t - e_{t-1}|^2 summed, for the random walk
 
     def add_frame(self, ctx):
-        predicted = ctx.gaussians['xyz'][0, 0, :, :, 0].detach().float().cpu().T  # (L, 3)
+        predicted = ctx.gaussians[self.position_key][0, 0, :, :, 0].detach().float().cpu().T  # (L, 3)
         registered = self.registered_positions(ctx).detach().float().cpu()
         if registered.shape != predicted.shape:
             raise ValueError(f'The registered-mesh positions have shape {tuple(registered.shape)}, the masked '
@@ -441,12 +455,19 @@ class CorrespondenceError:
         error = (predicted - registered).double() * MM_PER_WORLD_UNIT  # (L, 3) mm
         distance = error.norm(dim=1)
         self.per_frame[ctx.frame_id] = {area.name: distance[area.texels.cpu()].mean().item() for area in self.areas}
+        self.distance_sum = distance if self.distance_sum is None else self.distance_sum + distance
         if self.registered_frames is not None:
             frames = self.registered_frames(ctx).detach().double().cpu()
             if frames.shape != (error.shape[0], 3, 3):
                 raise ValueError(f'The registered-mesh frames have shape {tuple(frames.shape)}, expected '
                                  f'({error.shape[0]}, 3, 3)')
             error = torch.einsum('lij,lj->li', frames, error)
+            tangential, normal = error[:, :2].norm(dim=1), error[:, 2].abs()
+            self.per_frame_split[ctx.frame_id] = {
+                area.name: {'tangential_mm': tangential[area.texels.cpu()].mean().item(),
+                            'normal_mm': normal[area.texels.cpu()].mean().item(),
+                            'median_mm': distance[area.texels.cpu()].median().item()}
+                for area in self.areas}
 
         registered_mm = registered * MM_PER_WORLD_UNIT
         if self.previous is None:
@@ -498,7 +519,9 @@ class CorrespondenceError:
         drift = (self.previous[1] - self.first).norm(dim=1)
         random_walk = self.step_square_sum.sqrt()
         mean_error = self.error_sum / self.n_frames
-        bias = mean_error.norm(dim=1)
+        biases = {'': mean_error.norm(dim=1)}
+        if self.registered_frames is not None:
+            biases.update({'tangential_': mean_error[:, :2].norm(dim=1), 'normal_': mean_error[:, 2].abs()})
         variance = (self.square_sum / self.n_frames - mean_error ** 2).clamp(min=0)  # (L, 3) per component
         jitters = {'': variance.sum(1).sqrt()}
         if self.registered_frames is not None:
@@ -509,19 +532,37 @@ class CorrespondenceError:
             d, w = drift[texels].mean().item(), random_walk[texels].mean().item()
             drift_summary[area.name] = {'drift_mm': d, 'random_walk_mm': w,
                                         'drift_over_random_walk': d / w if w > 0 else math.nan}
-            bias_and_jitter[area.name] = {'bias_mm': bias[texels].mean().item()}
+            bias_and_jitter[area.name] = {f'{part}bias_mm': values[texels].mean().item()
+                                          for part, values in biases.items()}
             bias_and_jitter[area.name].update({f'{part}jitter_mm': values[texels].mean().item()
                                                for part, values in jitters.items()})
         return drift_summary, bias_and_jitter
+
+    def mean_distance_per_texel(self) -> torch.Tensor:
+        """(L,) each texel's distance in mm averaged over the frames seen, for comparing two collectors texel by
+        texel (e.g. the TEMPEH part against the final position)."""
+        if self.distance_sum is None:
+            raise ValueError('No frames were added')
+        return self.distance_sum / self.n_frames
+
+    def _split_summary(self):
+        frames = list(self.per_frame_split.values())
+        return {area.name: {key: sum(f[area.name][key] for f in frames) / len(frames) if frames else math.nan
+                            for key in ('tangential_mm', 'normal_mm', 'median_mm')}
+                for area in self.areas}
 
     def finish(self):
         summary = {area.name: summarize({f: e[area.name] for f, e in self.per_frame.items()}, higher_is_better=False)
                    for area in self.areas}
         areas = {area.name: {'n_texels': int(area.texels.sum())} for area in self.areas}
         drift, bias_and_jitter = self._drift_and_jitter()
-        return {'correspondence_error': {
-            'units': 'mm', 'frame': 'world' if self.registered_frames is None else 'local', 'areas': areas,
-            'per_frame': self.per_frame, 'summary': summary,
+        split = {}
+        if self.registered_frames is not None:
+            split = {'per_frame_split': self.per_frame_split, 'summary_split': self._split_summary()}
+        return {self.section: {
+            'units': 'mm', 'position': self.position_key,
+            'frame': 'world' if self.registered_frames is None else 'local', 'areas': areas,
+            'per_frame': self.per_frame, 'summary': summary, **split,
             'motion': {'per_pair': self.per_pair, 'summary': self._motion_summary(self.per_pair)},
             'motion_by_step': {str(steps): {'per_pair': pairs, 'summary': self._motion_summary(pairs)}
                                for steps, pairs in self.per_pair_by_step.items()},

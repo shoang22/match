@@ -1,0 +1,15 @@
+# PYTHONPATH=$(pwd) PYOPENGL_PLATFORM=egl conda run -n match --no-capture-output python scripts/match/attribute_correspondence_error.py --gin_configs configs/match/attribute_correspondence_error_multiface_5372021_SEN_a_good_morrow.gin
+# Correspondence-error attribution (#99) on Multiface 5372021 SEN_a_good_morrow: correspondence error of the TEMPEH part and of the final
+# position of pretrained per-frame MATCH (uv_res_1024, 860k) per region, tangential and normal, and jitter by source.
+# See scripts/match/attribute_correspondence_error.py. Data as the included sequence-evaluation config (in a worktree,
+# symlink data/ and assets/ first, see CLAUDE.md). Smoke check: --gin_bindings "NFRAMES = 3".
+
+include 'configs/match/eval_sequence_multiface_5372021_SEN_a_good_morrow.gin'
+OUT_DIR = 'experiments/match/attribute_correspondence_error/multiface_5372021_SEN_a_good_morrow'
+
+attribute_correspondence_error:
+  out_dir = %OUT_DIR
+  heldout_camera_ids = %HELDOUT_CAMERA_IDS
+  eye_region_masks = 'assets/ava256/vertex_masks2_ava.npz'
+# This subject's release images and tracked meshes sit in their own root, as for the probe (#95).
+MULTIFACE_ROOT = 'data/multiface_ticket84'

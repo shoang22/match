@@ -262,3 +262,56 @@ def test_steady_creep_grows_with_the_step_and_each_pair_records_the_registered_m
     step_mm = 2.0 * 3 ** 0.5
     assert by_step['1']['summary']['skin']['registered_motion_median_mm'] == pytest.approx(step_mm, rel=1e-3)
     assert by_step['2']['summary']['skin']['registered_motion_median_mm'] == pytest.approx(2 * step_mm, rel=1e-3)
+
+
+# --- Which position is scored, and the split of the error itself (#99) ------------------------------------------------
+# The TEMPEH part of a texel's position ('tempeh_xyz') can be scored in place of the final position, to tell the coarse
+# mesh's error from what MATCH's offset adds. In the local frame the per-frame error also splits into its part along
+# the surface (tangential: the texel sits on the wrong spot) and along the normal (depth).
+
+
+def test_the_tempeh_part_can_be_scored_in_place_of_the_final_position_under_its_own_section():
+    # The final position is on its spot; the TEMPEH part is 4 mm off it.
+    final = [registered_mesh(i) for i in range(len(FRAMES))]
+    ctxs = contexts(final)
+    for i, ctx in enumerate(ctxs):
+        ctx.gaussians['tempeh_xyz'] = (final[i] + 0.004 * unit_directions()).T[None, None, :, :, None]
+    collector = CorrespondenceError(registered_positions=lambda ctx: registered_mesh(ctx.frame_index), areas=AREAS,
+                                    position_key='tempeh_xyz', section='correspondence_error_tempeh')
+    for ctx in ctxs:
+        collector.add_frame(ctx)
+
+    out = collector.finish()
+
+    assert list(out) == ['correspondence_error_tempeh']
+    assert out['correspondence_error_tempeh']['position'] == 'tempeh_xyz'
+    assert out['correspondence_error_tempeh']['summary']['skin']['mean'] == pytest.approx(4.0, rel=1e-4)
+
+
+def test_in_the_local_frame_the_error_splits_into_tangential_and_normal_per_frame_and_in_the_bias():
+    offset = torch.zeros(L, 3)
+    offset[:, 0], offset[:, 2] = 3.0, -4.0  # 3 mm along a tangent, 4 mm below the surface: 5 mm in all
+    section = collect_local([offset] * 3, [rotation_z(0), rotation_z(10), rotation_z(25)])
+
+    for frame in FRAMES:
+        split = section['per_frame_split'][frame]['skin']
+        assert split['tangential_mm'] == pytest.approx(3.0, rel=1e-3)
+        assert split['normal_mm'] == pytest.approx(4.0, rel=1e-3)
+        assert split['median_mm'] == pytest.approx(5.0, rel=1e-3)
+    assert section['summary_split']['skin']['tangential_mm'] == pytest.approx(3.0, rel=1e-3)
+    assert section['summary_split']['skin']['normal_mm'] == pytest.approx(4.0, rel=1e-3)
+    assert section['bias_and_jitter']['skin']['tangential_bias_mm'] == pytest.approx(3.0, rel=1e-3)
+    assert section['bias_and_jitter']['skin']['normal_bias_mm'] == pytest.approx(4.0, rel=1e-3)
+
+
+def test_the_mean_distance_of_every_texel_over_the_frames_is_kept_for_paired_comparison():
+    # Texel distance 2 mm on frame 0, 4 mm on frame 1, 0 on frame 2: a mean of 2 mm for every texel.
+    d = unit_directions()
+    collector = CorrespondenceError(registered_positions=lambda ctx: registered_mesh(ctx.frame_index), areas=AREAS)
+    for ctx in contexts(offset_frames([2.0 * d, 4.0 * d, 0.0 * d])):
+        collector.add_frame(ctx)
+
+    per_texel = collector.mean_distance_per_texel()
+
+    assert per_texel.shape == (L,)
+    assert torch.allclose(per_texel, torch.full((L,), 2.0, dtype=per_texel.dtype), rtol=1e-3)
